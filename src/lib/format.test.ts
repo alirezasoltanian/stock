@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDateFa, formatNumberFa, formatToman } from "./format";
+import { formatDateFa, formatJalali, formatNumberFa, formatPercent, formatRial, formatToman } from "./format";
 
 describe("Persian formatting", () => {
   it("writes numbers with Persian digits and separators", () => {
@@ -24,5 +24,24 @@ describe("Persian formatting", () => {
   it("shows dates in the Jalali calendar in Tehran time", () => {
     // 2026-03-20T21:00Z is already 1405/01/01 in Tehran (UTC+3:30).
     expect(formatDateFa(new Date("2026-03-20T21:00:00Z"))).toBe("۱۴۰۵/۰۱/۰۱");
+  });
+});
+
+describe("prices and percentages", () => {
+  it("shows share prices in rial without a unit, as the market quotes them", () => {
+    expect(formatRial(4950n)).toBe("۴٬۹۵۰");
+  });
+
+  it("shows returns as signed Persian percentages", () => {
+    expect(formatPercent(0.0523)).toBe("+۵٫۲۳٪");
+    expect(formatPercent(-0.1)).toBe("−۱۰٫۰۰٪");
+    expect(formatPercent(0)).toBe("۰٫۰۰٪");
+    expect(formatPercent(null)).toBe("—");
+  });
+});
+
+describe("Jalali dates for display", () => {
+  it("shows an ISO date as a Jalali date in Persian digits", () => {
+    expect(formatJalali("2026-11-13")).toBe("۱۴۰۵/۰۸/۲۲");
   });
 });

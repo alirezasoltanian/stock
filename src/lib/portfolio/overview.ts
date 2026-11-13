@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
 
 import { fxDaily, indexDaily, instrument } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
@@ -137,6 +137,26 @@ async function performanceSeries(
   const performance = dailyPerformance(entries, closes, dates);
   const indexBy = new Map(indexRows.map((row) => [row.tradeDate, Number(row.value)]));
   const fxBy = new Map(fxRows.map((row) => [row.rateDate, Number(row.rateRial)]));
+
+  // Benchmarks start from their last value on or before the start date (it may not be a trading day).
+  if (!indexBy.has(since)) {
+    const [base] = await ctx.db
+      .select()
+      .from(indexDaily)
+      .where(and(eq(indexDaily.indexCode, TEDPIX_INS_CODE), lte(indexDaily.tradeDate, since)))
+      .orderBy(desc(indexDaily.tradeDate))
+      .limit(1);
+    if (base) indexBy.set(since, Number(base.value));
+  }
+  if (!fxBy.has(since)) {
+    const [base] = await ctx.db
+      .select()
+      .from(fxDaily)
+      .where(and(eq(fxDaily.pair, "USDT_IRR"), lte(fxDaily.rateDate, since)))
+      .orderBy(desc(fxDaily.rateDate))
+      .limit(1);
+    if (base) fxBy.set(since, Number(base.rateRial));
+  }
 
   const indexReturn = relativeTo(indexBy);
   const usdtReturn = relativeTo(fxBy);

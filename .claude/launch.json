@@ -4,8 +4,31 @@
     {
       "name": "stock-web",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["node_modules/next/dist/bin/next", "dev", "-p", "3100"],
+      "runtimeArgs": [
+        "node_modules/next/dist/bin/next",
+        "dev",
+        "-p",
+        "3100"
+      ],
       "port": 3100
+    },
+    {
+      "name": "stock-web-local-db",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "node_modules/next/dist/bin/next",
+        "dev",
+        "-p",
+        "3101"
+      ],
+      "port": 3101,
+      "env": {
+        "DATABASE_URL": "postgres://postgres:postgres@127.0.0.1:5433/postgres",
+        "BETTER_AUTH_URL": "http://localhost:3101",
+        "SIGNUP_ENABLED": "true",
+        "NO_PROXY": "cdn.tsetmc.com,apiv2.nobitex.ir,.solop.ir,localhost,127.0.0.1",
+        "DATABASE_POOL_MAX": "1"
+      }
     }
   ]
 }

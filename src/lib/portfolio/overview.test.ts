@@ -66,6 +66,19 @@ describe("portfolio overview", () => {
     expect(series.at(-1)?.usdtReturn).toBe(0);
   });
 
+  it("measures the index from its last close on or before the start, even if the start is a non-trading day", async () => {
+    const lateStart = { ...ws(), organizationId: "late" };
+    await ctx.db.insert(organization).values({ id: "late", name: "late", slug: "late", createdAt: new Date() });
+    const holder = await createHolder(lateStart, "دیگری");
+    const broker = await createBroker(lateStart, "مفید");
+    const account = await createAccount(lateStart, { holderId: holder.id, brokerId: broker.id });
+    await recordOpeningBalance(lateStart, { accountId: account.id, date: "2026-11-13", cashRial: 1n, positions: [] });
+
+    const { series } = await portfolioOverview(lateStart, sources, [account.id], new Date("2026-11-13T09:00:00Z"));
+    expect(series).toHaveLength(1);
+    expect(series[0].indexReturn).toBe(0);
+  });
+
   it("only sees accounts in its own workspace", async () => {
     const overview = await portfolioOverview({ ...ws(), organizationId: "someone-else" }, sources, accounts);
     expect(overview.rows).toEqual([]);

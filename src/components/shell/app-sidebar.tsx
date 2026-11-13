@@ -60,7 +60,7 @@ export function AppSidebar({ workspaceName, username }: { workspaceName: string;
                     </>
                   ) : (
                     <SidebarMenuButton
-                      isActive={pathname === item.href}
+                      isActive={pathname === item.href || pathname.startsWith(`${item.href}/`) || (item.href === "/portfolios" && pathname.startsWith("/accounts"))}
                       tooltip={item.title}
                       render={<Link href={item.href} />}
                     >

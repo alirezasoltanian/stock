@@ -1,47 +1,203 @@
 import type { Metadata } from "next";
-import { BriefcaseBusinessIcon } from "lucide-react";
+import Link from "next/link";
+import { AlertTriangleIcon, BriefcaseBusinessIcon } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
-import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { requireWorkspaceSession } from "@/lib/auth/session";
+import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
+import { PerformanceChart } from "@/components/portfolio/performance-chart";
+import { ScopeSelect } from "@/components/portfolio/scope-select";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { buttonVariants } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { formatJalali, formatPercent, formatToman } from "@/lib/format";
+import { liveSources } from "@/lib/market/sources";
+import { portfolioOverview } from "@/lib/portfolio/overview";
+import { listAccounts, listPortfolios } from "@/lib/portfolio/service";
 
 export const metadata: Metadata = { title: "داشبورد" };
 
-const roleLabels: Record<string, string> = { owner: "مالک فضا", editor: "ویرایشگر", viewer: "بیننده" };
+function ReturnStat({ label, value }: { label: string; value: number | null }) {
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div
+        className={`text-lg font-semibold tabular-nums ${value !== null && value > 0 ? "text-emerald-600 dark:text-emerald-400" : value !== null && value < 0 ? "text-red-600 dark:text-red-400" : ""}`}
+      >
+        {formatPercent(value)}
+      </div>
+    </div>
+  );
+}
 
-export default async function DashboardPage() {
-  const { workspace } = await requireWorkspaceSession();
+export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ portfolio?: string }> }) {
+  const { ctx } = await workspaceCtx();
+  const [accounts, portfolios, params] = await Promise.all([listAccounts(ctx), listPortfolios(ctx), searchParams]);
+
+  if (accounts.length === 0) {
+    return (
+      <Empty className="border border-dashed">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <BriefcaseBusinessIcon />
+          </EmptyMedia>
+          <EmptyTitle>هنوز حسابی ثبت نشده</EmptyTitle>
+          <EmptyDescription>حساب کارگزاری و تراز افتتاحیه‌اش را ثبت کنید تا ارزش و بازده اینجا دیده شود.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Link href="/portfolios" className={buttonVariants()}>
+            ثبت حساب
+          </Link>
+        </EmptyContent>
+      </Empty>
+    );
+  }
+
+  const selected = portfolios.find((portfolio) => portfolio.id === params.portfolio);
+  const accountIds = selected ? selected.accountIds : accounts.map((account) => account.id);
+  const overview = await portfolioOverview(ctx, liveSources, accountIds);
+  const comparison = await Promise.all(
+    portfolios.map(async (portfolio) => ({ portfolio, overview: await portfolioOverview(ctx, liveSources, portfolio.accountIds) })),
+  );
+
+  const { totals, series } = overview;
+  const last = series.at(-1);
+  const unrealizedRatio = totals.costRial > 0n ? Number(totals.unrealizedPnlRial) / Number(totals.costRial) : null;
+  const chartData = series.map((day) => ({
+    label: formatJalali(day.date).slice(5),
+    portfolio: day.portfolioReturn,
+    index: day.indexReturn,
+    usdt: day.usdtReturn,
+  }));
 
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">داشبورد</h1>
-          <p className="text-sm text-muted-foreground">{workspace.name}</p>
+          {overview.since && <p className="text-sm text-muted-foreground">از {formatJalali(overview.since)}</p>}
         </div>
-        <Badge variant="secondary">{roleLabels[workspace.role] ?? workspace.role}</Badge>
+        <div className="w-64">
+          <ScopeSelect
+            value={selected?.id ?? "all"}
+            options={[{ value: "all", label: "همه‌ی حساب‌ها" }, ...portfolios.map((portfolio) => ({ value: portfolio.id, label: portfolio.name }))]}
+          />
+        </div>
+      </div>
+
+      {(overview.problems.length > 0 || totals.missingPrices.length > 0) && (
+        <Alert>
+          <AlertTriangleIcon />
+          <AlertTitle>بخشی از عددها کامل نیست</AlertTitle>
+          <AlertDescription>
+            {totals.missingPrices.length > 0 && <p>برای {totals.missingPrices.length} نماد قیمتی در دست نیست و در جمع‌ها حساب نشده است.</p>}
+            {overview.problems.length > 0 && <p>{overview.problems.length} رویداد دفتر کل اعمال نشد؛ صفحه‌ی حساب را ببینید.</p>}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Card>
+          <CardHeader>
+            <CardDescription>ارزش خالص</CardDescription>
+            <CardTitle className="text-xl tabular-nums">{formatToman(totals.netWorthRial)}</CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">پس از کسر کارمزد و مالیات فروش، به‌علاوه‌ی نقد</CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardDescription>سود و زیان باز</CardDescription>
+            <CardTitle className="text-xl">
+              <PnlText value={totals.unrealizedPnlRial} />
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground tabular-nums">{formatPercent(unrealizedRatio)} نسبت به بهای تمام‌شده</CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardDescription>سود و زیان محقق‌شده</CardDescription>
+            <CardTitle className="text-xl">
+              <PnlText value={totals.realizedPnlRial} />
+            </CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardDescription>نقد</CardDescription>
+            <CardTitle className="text-xl tabular-nums">{formatToman(totals.cashRial)}</CardTitle>
+          </CardHeader>
+        </Card>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>هنوز حسابی ثبت نشده</CardTitle>
-          <CardDescription>
-            ثبت حساب کارگزاری و تراز افتتاحیه در فاز ۱ می‌آید. بعد از آن ارزش پورتفولیو، سود و زیان، و مقایسه با شاخص و
-            تتر همین‌جا دیده می‌شود.
-          </CardDescription>
+          <CardTitle>بازده در برابر شاخص و تتر</CardTitle>
+          <CardDescription>بازده زمانی (واریز و برداشت سود حساب نمی‌شود). نرخ تتر از اولین روز ثبت در اپ جمع می‌شود.</CardDescription>
         </CardHeader>
+        <CardContent className="grid gap-6">
+          <div className="flex flex-wrap gap-8">
+            <ReturnStat label="پورتفولیو" value={last?.portfolioReturn ?? null} />
+            <ReturnStat label="شاخص کل" value={last?.indexReturn ?? null} />
+            <ReturnStat label="تتر" value={last?.usdtReturn ?? null} />
+          </div>
+          {chartData.length > 1 ? (
+            <PerformanceChart data={chartData} />
+          ) : (
+            <p className="text-sm text-muted-foreground">نمودار از روز معاملاتی بعد پر می‌شود.</p>
+          )}
+        </CardContent>
       </Card>
 
-      <Empty className="border border-dashed">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <BriefcaseBusinessIcon />
-          </EmptyMedia>
-          <EmptyTitle>پورتفولیویی برای نمایش نیست</EmptyTitle>
-          <EmptyDescription>اولین حساب کارگزاری را که ثبت کنید، خلاصه‌اش اینجا می‌آید.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      {overview.rows.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>دارایی‌ها</CardTitle>
+            <CardDescription>نمادی که در چند حساب هست، یک ردیف با میانگین موزون است.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <HoldingsTable rows={overview.rows} />
+          </CardContent>
+        </Card>
+      )}
+
+      {comparison.length > 1 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>مقایسه‌ی پورتفولیوها</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>پورتفولیو</TableHead>
+                  <TableHead className="text-end">ارزش خالص</TableHead>
+                  <TableHead className="text-end">سود و زیان باز</TableHead>
+                  <TableHead className="text-end">بازده</TableHead>
+                  <TableHead className="text-end">شاخص در همان مدت</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {comparison.map(({ portfolio, overview: item }) => (
+                  <TableRow key={portfolio.id}>
+                    <TableCell>
+                      <Link href={`/dashboard?portfolio=${portfolio.id}`} className="font-medium underline-offset-4 hover:underline">
+                        {portfolio.name}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-end tabular-nums">{formatToman(item.totals.netWorthRial)}</TableCell>
+                    <TableCell className="text-end">
+                      <PnlText value={item.totals.unrealizedPnlRial} />
+                    </TableCell>
+                    <TableCell className="text-end tabular-nums">{formatPercent(item.series.at(-1)?.portfolioReturn ?? null)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{formatPercent(item.series.at(-1)?.indexReturn ?? null)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
     </>
   );
 }

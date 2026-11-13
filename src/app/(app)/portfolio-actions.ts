@@ -1,0 +1,149 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+
+import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { tehranDate } from "@/lib/dates";
+import { sendJob } from "@/lib/jobs/send";
+import type { LedgerProblemCode } from "@/lib/ledger/engine";
+import { ensureInstrument } from "@/lib/market/service";
+import { liveSources } from "@/lib/market/sources";
+import { formInteger, formJalaliDate } from "@/lib/portfolio/input";
+import {
+  LedgerRejectedError,
+  createAccount,
+  createBroker,
+  createHolder,
+  createPortfolio,
+  recordCashMove,
+  recordOpeningBalance,
+  recordTrade,
+  reverseEntry,
+  setPortfolioAccounts,
+} from "@/lib/portfolio/service";
+
+export type ActionResult = { ok: true } | { ok: false; error: string };
+
+const problemMessages: Record<LedgerProblemCode, string> = {
+  insufficient_quantity: "تعداد فروش از موجودی این حساب بیشتر است.",
+  reversal_target_missing: "رویدادی که می‌خواهید برگردانید پیدا نشد.",
+  already_reversed: "این رویداد قبلاً برگردانده شده است.",
+  cannot_reverse_reversal: "نمی‌شود یک برگشت را دوباره برگرداند.",
+};
+
+async function run(work: () => Promise<void>, paths: string[] = ["/portfolios", "/dashboard"]): Promise<ActionResult> {
+  try {
+    await work();
+    for (const path of paths) revalidatePath(path, "layout");
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof LedgerRejectedError) {
+      return { ok: false, error: error.problems.map((problem) => problemMessages[problem.code]).join(" ") };
+    }
+    if (error instanceof ForbiddenError || error instanceof z.ZodError) {
+      return { ok: false, error: error instanceof z.ZodError ? "ورودی‌ها کامل یا درست نیستند." : error.message };
+    }
+    if ((error as { cause?: { code?: string } }).cause?.code === "23505") {
+      return { ok: false, error: "این مورد قبلاً ثبت شده است." };
+    }
+    console.error("[portfolio action]", error);
+    return { ok: false, error: (error as Error).message || "کار انجام نشد." };
+  }
+}
+
+const name = z.string().trim().min(1).max(80);
+const uuid = z.uuid();
+const integer = formInteger;
+const jalaliDate = formJalaliDate();
+
+export async function createHolderAction(input: { name: string }) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    await createHolder(ctx, name.parse(input.name));
+  });
+}
+
+export async function createAccountAction(input: { holderId: string; brokerName: string; label?: string }) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const broker = await createBroker(ctx, name.parse(input.brokerName));
+    await createAccount(ctx, { holderId: uuid.parse(input.holderId), brokerId: broker.id, label: input.label });
+  });
+}
+
+export async function createPortfolioAction(input: { name: string; accountIds: string[] }) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    await createPortfolio(ctx, { name: name.parse(input.name), accountIds: z.array(uuid).parse(input.accountIds) });
+  });
+}
+
+export async function setPortfolioAccountsAction(input: { portfolioId: string; accountIds: string[] }) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    await setPortfolioAccounts(ctx, uuid.parse(input.portfolioId), z.array(uuid).parse(input.accountIds));
+  });
+}
+
+const openingSchema = z.object({
+  accountId: uuid,
+  date: jalaliDate,
+  cashRial: integer(),
+  positions: z.array(z.object({ insCode: z.string().regex(/^\d+$/), quantity: integer(1n), avgPriceRial: integer(1n) })),
+});
+
+export async function recordOpeningBalanceAction(input: z.input<typeof openingSchema>) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const data = openingSchema.parse(input);
+    for (const position of data.positions) await ensureInstrument(ctx.db, liveSources, position.insCode);
+    await recordOpeningBalance(ctx, data);
+    if (data.date < tehranDate()) {
+      for (const position of data.positions) await sendJob("market.backfill", { insCode: position.insCode, from: data.date });
+    }
+  });
+}
+
+const tradeSchema = z.object({
+  accountId: uuid,
+  side: z.enum(["buy", "sell"]),
+  insCode: z.string().regex(/^\d+$/),
+  date: jalaliDate,
+  quantity: integer(1n),
+  priceRial: integer(1n),
+  feeRial: z.string().optional().transform((value) => (value?.trim() ? value : undefined)).pipe(integer().optional()),
+  strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+  note: z.string().trim().max(1000).optional(),
+});
+
+export async function recordTradeAction(input: z.input<typeof tradeSchema>) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const data = tradeSchema.parse(input);
+    await ensureInstrument(ctx.db, liveSources, data.insCode);
+    await recordTrade(ctx, data);
+  });
+}
+
+const cashSchema = z.object({
+  accountId: uuid,
+  kind: z.enum(["deposit", "withdrawal", "dividend"]),
+  date: jalaliDate,
+  amountRial: integer(1n),
+  note: z.string().trim().max(1000).optional(),
+});
+
+export async function recordCashAction(input: z.input<typeof cashSchema>) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    await recordCashMove(ctx, cashSchema.parse(input));
+  });
+}
+
+export async function reverseEntryAction(input: { entryId: string; note?: string }) {
+  return run(async () => {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    await reverseEntry(ctx, uuid.parse(input.entryId), input.note);
+  });
+}
