@@ -132,7 +132,14 @@ export function rowToEvent(row: EntryRow): LedgerEvent {
   const base = { id: row.id };
   switch (row.kind) {
     case "opening_position":
-      return { ...base, kind: row.kind, insCode: row.insCode!, quantity: row.quantity!, priceRial: row.priceRial! };
+      return {
+        ...base,
+        kind: row.kind,
+        insCode: row.insCode!,
+        quantity: row.quantity!,
+        priceRial: row.priceRial!,
+        costRial: row.amountRial ?? undefined,
+      };
     case "buy":
       return { ...base, kind: row.kind, insCode: row.insCode!, quantity: row.quantity!, priceRial: row.priceRial!, feeRial: row.feeRial };
     case "sell":
@@ -237,7 +244,8 @@ export async function recordOpeningBalance(
     accountId: string;
     date: string;
     cashRial: bigint;
-    positions: { insCode: string; quantity: bigint; avgPriceRial: bigint }[];
+    /** `costRial` keeps the exact total when the average has decimals. */
+    positions: { insCode: string; quantity: bigint; avgPriceRial: bigint; costRial?: bigint }[];
     note?: string;
   },
 ) {
@@ -256,6 +264,7 @@ export async function recordOpeningBalance(
       insCode: position.insCode,
       quantity: position.quantity,
       priceRial: position.avgPriceRial,
+      amountRial: position.costRial ?? null,
     })),
   ]);
 }

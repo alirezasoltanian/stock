@@ -20,6 +20,13 @@ describe("replaying a ledger", () => {
     expect(cashRial).toBe(2_000_000n);
   });
 
+  it("keeps the exact total cost of an opening position when the broker's average has decimals", () => {
+    const { positions } = replay([
+      { id: id(), kind: "opening_position", insCode: FOLAD, quantity: 31_062n, priceRial: 9188n, costRial: 285_391_655n },
+    ]);
+    expect(positions.get(FOLAD)).toEqual({ quantity: 31_062n, costRial: 285_391_655n });
+  });
+
   it("adds the buy fee to the cost basis and takes the total from cash", () => {
     const { positions, cashRial } = replay([
       { id: id(), kind: "opening_cash", amountRial: 10_000_000n },

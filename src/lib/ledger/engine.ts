@@ -8,7 +8,15 @@ type Base = { id: string };
 
 export type LedgerEvent = Base &
   (
-    | { kind: "opening_position"; insCode: string; quantity: bigint; priceRial: bigint }
+    | {
+        kind: "opening_position";
+        insCode: string;
+        quantity: bigint;
+        /** Average per share, rounded; shown to people. */
+        priceRial: bigint;
+        /** Exact total cost when the broker reports an average with decimals. */
+        costRial?: bigint;
+      }
     | { kind: "opening_cash"; amountRial: bigint }
     | { kind: "buy"; insCode: string; quantity: bigint; priceRial: bigint; feeRial: bigint }
     | { kind: "sell"; insCode: string; quantity: bigint; priceRial: bigint; feeRial: bigint; taxRial: bigint }
@@ -76,7 +84,7 @@ export function replay(events: LedgerEvent[]): LedgerState {
 
     switch (event.kind) {
       case "opening_position":
-        add(event.insCode, event.quantity, event.quantity * event.priceRial);
+        add(event.insCode, event.quantity, event.costRial ?? event.quantity * event.priceRial);
         break;
       case "opening_cash":
       case "deposit":

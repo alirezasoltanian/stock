@@ -43,6 +43,13 @@
       "when": 1794577969158,
       "tag": "0005_market_text",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794586603241,
+      "tag": "0006_proposals_entitlements",
+      "breakpoints": true
     }
   ]
 }
