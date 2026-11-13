@@ -1,0 +1,34 @@
+# Runs next to the existing Postgres, MinIO, LLM gateway and Nginx Proxy Manager on the same server.
+# Nginx Proxy Manager reaches the web container over the shared proxy network.
+services:
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-slim}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
+    image: stock-web:latest
+    env_file: .env.production
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [default, proxy]
+
+  worker:
+    build:
+      context: .
+      target: worker
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-slim}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
+    image: stock-worker:latest
+    env_file: .env.production
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:-npm_default}
+    external: true

@@ -1,0 +1,82 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { ChartCandlestickIcon } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+} from "@/components/ui/sidebar";
+import { formatNumberFa } from "@/lib/format";
+
+import { navItems } from "./nav";
+import { UserMenu } from "./user-menu";
+
+export function AppSidebar({ workspaceName, username }: { workspaceName: string; username: string }) {
+  const pathname = usePathname();
+
+  return (
+    <Sidebar side="right" collapsible="icon">
+      <SidebarHeader>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton size="lg" render={<Link href="/dashboard" />}>
+              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+                <ChartCandlestickIcon className="size-4" />
+              </div>
+              <div className="grid flex-1 text-start leading-tight">
+                <span className="truncate font-semibold">دستیار بورس</span>
+                <span className="truncate text-xs text-muted-foreground">{workspaceName}</span>
+              </div>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {navItems.map((item) => (
+                <SidebarMenuItem key={item.href}>
+                  {item.comingInPhase ? (
+                    <>
+                      <SidebarMenuButton disabled>
+                        <item.icon />
+                        <span>{item.title}</span>
+                      </SidebarMenuButton>
+                      <SidebarMenuBadge>
+                        <Badge variant="outline">فاز {formatNumberFa(item.comingInPhase)}</Badge>
+                      </SidebarMenuBadge>
+                    </>
+                  ) : (
+                    <SidebarMenuButton
+                      isActive={pathname === item.href}
+                      tooltip={item.title}
+                      render={<Link href={item.href} />}
+                    >
+                      <item.icon />
+                      <span>{item.title}</span>
+                    </SidebarMenuButton>
+                  )}
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+      <SidebarFooter>
+        <UserMenu username={username} />
+      </SidebarFooter>
+    </Sidebar>
+  );
+}
