@@ -1,4 +1,12 @@
+import { isNotNull } from "drizzle-orm";
 import type { Job } from "pg-boss";
+import { z } from "zod";
+
+import { db } from "@/db";
+import { ledgerEntry } from "@/db/schema";
+import type { Db } from "@/db/types";
+import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
+import { liveSources } from "@/lib/market/sources";
 
 export type JobDefinition = {
   name: string;
@@ -7,12 +15,52 @@ export type JobDefinition = {
   handler: (jobs: Job<object>[]) => Promise<void>;
 };
 
+/** Every instrument that appears in any ledger. */
+async function trackedInstruments(database: Db) {
+  const rows = await database.selectDistinct({ insCode: ledgerEntry.insCode }).from(ledgerEntry).where(isNotNull(ledgerEntry.insCode));
+  return rows.map((row) => row.insCode!);
+}
+
+export const backfillJobData = z.object({ insCode: z.string(), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
+
 export const jobs: JobDefinition[] = [
   {
     name: "system.heartbeat",
     cron: "*/10 * * * *",
     handler: async () => {
       console.log(`[worker] heartbeat ${new Date().toISOString()}`);
+    },
+  },
+  {
+    // The market closes at 12:30 Tehran time, Saturday to Wednesday. The 18:00 run catches late corrections.
+    name: "market.daily-close",
+    cron: "0 13,18 * * 6,0,1,2,3",
+    handler: async () => {
+      const insCodes = await trackedInstruments(db);
+      for (const insCode of insCodes) await ensureInstrument(db, liveSources, insCode);
+      const quotes = await refreshQuotes(db, liveSources, insCodes);
+      const days = await syncIndex(db, liveSources);
+      console.log(`[worker] daily close: ${quotes.length}/${insCodes.length} quotes, ${days} index days`);
+    },
+  },
+  {
+    name: "market.usdt-daily",
+    cron: "0 13,21 * * *",
+    handler: async () => {
+      const rate = await syncUsdt(db, liveSources);
+      console.log(`[worker] usdt ${rate} rial`);
+    },
+  },
+  {
+    // Sent when an opening balance is recorded with a past date.
+    name: "market.backfill",
+    handler: async (batch) => {
+      for (const job of batch) {
+        const { insCode, from } = backfillJobData.parse(job.data);
+        await ensureInstrument(db, liveSources, insCode);
+        const days = await backfillHistory(db, liveSources, insCode, from);
+        console.log(`[worker] backfilled ${days} days for ${insCode} from ${from}`);
+      }
     },
   },
 ];

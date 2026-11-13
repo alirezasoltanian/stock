@@ -22,6 +22,27 @@
       "when": 1788295387534,
       "tag": "0002_real_doctor_faustus",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794577578890,
+      "tag": "0003_portfolio_core",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794577621467,
+      "tag": "0004_fee_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1794577969158,
+      "tag": "0005_market_text",
+      "breakpoints": true
     }
   ]
 }

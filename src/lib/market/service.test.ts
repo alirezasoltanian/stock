@@ -1,0 +1,117 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { fxDaily, indexDaily, instrument, priceDaily } from "@/db/schema";
+import { createTestDb } from "@/test/db";
+
+import type { MarketSources } from "./sources";
+import { backfillHistory, refreshQuotes, syncIndex, syncUsdt } from "./service";
+import type { DailyPrice } from "./tsetmc-parse";
+
+const FOLAD = "46348559193224090";
+let ctx: Awaited<ReturnType<typeof createTestDb>>;
+
+beforeAll(async () => {
+  ctx = await createTestDb();
+}, 60_000);
+afterAll(() => ctx.close());
+
+beforeEach(async () => {
+  await ctx.db.delete(priceDaily);
+  await ctx.db.delete(indexDaily);
+  await ctx.db.delete(fxDaily);
+  await ctx.db
+    .insert(instrument)
+    .values({ insCode: FOLAD, symbol: "فولاد", name: "فولاد مبارکه اصفهان", market: "tse", kind: "stock" })
+    .onConflictDoNothing();
+});
+
+const quote = (tradeDate: string, closeRial: bigint, yesterdayRial: bigint): DailyPrice => ({
+  tradeDate,
+  closeRial,
+  lastRial: closeRial,
+  yesterdayRial,
+});
+
+function fakeSources(overrides: { quote?: () => Promise<DailyPrice>; history?: () => Promise<DailyPrice[]> } = {}) {
+  let quoteCalls = 0;
+  const sources = {
+    tsetmc: {
+      quote: async () => {
+        quoteCalls++;
+        return overrides.quote ? overrides.quote() : quote("2026-11-11", 4950n, 4810n);
+      },
+      history: overrides.history ?? (async () => []),
+      indexHistory: async () => [
+        { tradeDate: "2026-11-10", value: "8357840.4" },
+        { tradeDate: "2026-11-11", value: "8427303.9" },
+      ],
+    },
+    nobitex: { usdtRial: async () => 2_701_540n },
+  } as unknown as MarketSources;
+  return { sources, calls: () => quoteCalls };
+}
+
+describe("refreshing quotes", () => {
+  it("stores the quote and marks it verified when yesterday's price matches our stored close", async () => {
+    await ctx.db.insert(priceDaily).values({ insCode: FOLAD, tradeDate: "2026-11-10", closeRial: 4810n, lastRial: 4810n, yesterdayRial: 4700n, fetchedAt: new Date("2026-11-12T09:00:00Z") });
+    const { sources } = fakeSources();
+    const [result] = await refreshQuotes(ctx.db, sources, [FOLAD], new Date("2026-11-13T09:00:00Z"));
+    expect(result).toMatchObject({ insCode: FOLAD, tradeDate: "2026-11-11", closeRial: 4950n, verified: true, stale: false });
+  });
+
+  it("marks the quote unverified when yesterday's price disagrees with our stored close", async () => {
+    await ctx.db.insert(priceDaily).values({ insCode: FOLAD, tradeDate: "2026-11-10", closeRial: 4700n, lastRial: 4700n, yesterdayRial: 4600n, fetchedAt: new Date("2026-11-12T09:00:00Z") });
+    const { sources } = fakeSources();
+    const [result] = await refreshQuotes(ctx.db, sources, [FOLAD], new Date("2026-11-13T09:00:00Z"));
+    expect(result.verified).toBe(false);
+  });
+
+  it("does not call TSETMC again within a minute", async () => {
+    const { sources, calls } = fakeSources();
+    await refreshQuotes(ctx.db, sources, [FOLAD], new Date("2026-11-13T09:00:00Z"));
+    await refreshQuotes(ctx.db, sources, [FOLAD], new Date("2026-11-13T09:00:30Z"));
+    expect(calls()).toBe(1);
+    await refreshQuotes(ctx.db, sources, [FOLAD], new Date("2026-11-13T09:01:30Z"));
+    expect(calls()).toBe(2);
+  });
+
+  it("falls back to the last stored price, marked stale, when TSETMC fails", async () => {
+    await ctx.db.insert(priceDaily).values({
+      insCode: FOLAD,
+      tradeDate: "2026-11-10",
+      closeRial: 4810n,
+      lastRial: 4810n,
+      yesterdayRial: 4700n,
+      fetchedAt: new Date("2026-11-12T09:00:00Z"),
+    });
+    const { sources } = fakeSources({ quote: () => Promise.reject(new Error("timeout")) });
+    const [result] = await refreshQuotes(ctx.db, sources, [FOLAD], new Date("2026-11-13T09:00:00Z"));
+    expect(result).toMatchObject({ tradeDate: "2026-11-10", closeRial: 4810n, stale: true });
+  });
+
+  it("returns nothing for an instrument with no price at all when TSETMC fails", async () => {
+    const { sources } = fakeSources({ quote: () => Promise.reject(new Error("timeout")) });
+    expect(await refreshQuotes(ctx.db, sources, [FOLAD], new Date())).toEqual([]);
+  });
+});
+
+describe("history and benchmarks", () => {
+  it("backfills official daily closes from a given date", async () => {
+    const { sources } = fakeSources({
+      history: async () => [quote("2026-11-11", 4950n, 4810n), quote("2026-11-10", 4810n, 4700n), quote("2026-11-09", 4700n, 4650n)],
+    });
+    expect(await backfillHistory(ctx.db, sources, FOLAD, "2026-11-10")).toBe(2);
+    const rows = await ctx.db.select().from(priceDaily);
+    expect(rows.map((r) => r.tradeDate).toSorted()).toEqual(["2026-11-10", "2026-11-11"]);
+  });
+
+  it("stores index closes and the daily USDT rate", async () => {
+    const { sources } = fakeSources();
+    await syncIndex(ctx.db, sources);
+    await syncUsdt(ctx.db, sources, new Date("2026-11-13T09:00:00Z"));
+    expect(await ctx.db.select({ d: indexDaily.tradeDate, v: indexDaily.value }).from(indexDaily)).toHaveLength(2);
+    expect(await ctx.db.select({ d: fxDaily.rateDate, r: fxDaily.rateRial }).from(fxDaily)).toEqual([
+      { d: "2026-11-13", r: 2_701_540n },
+    ]);
+  });
+});

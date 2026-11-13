@@ -1,13 +1,31 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "react", "nextjs", "jsx-a11y", "import", "vitest", "unicorn", "oxc"],
+  "plugins": [
+    "typescript",
+    "react",
+    "nextjs",
+    "jsx-a11y",
+    "import",
+    "vitest",
+    "unicorn",
+    "oxc"
+  ],
   "categories": {
     "correctness": "error",
     "suspicious": "warn"
   },
   "rules": {
     "react/react-in-jsx-scope": "off",
-    "import/no-unassigned-import": "off"
+    "import/no-unassigned-import": "off",
+    "import/no-named-as-default-member": "off"
   },
-  "ignorePatterns": [".next/**", "out/**", "build/**", "next-env.d.ts", ".agents/**", "src/components/ui/**", "src/hooks/use-mobile.ts"]
+  "ignorePatterns": [
+    ".next/**",
+    "out/**",
+    "build/**",
+    "next-env.d.ts",
+    ".agents/**",
+    "src/components/ui/**",
+    "src/hooks/use-mobile.ts"
+  ]
 }

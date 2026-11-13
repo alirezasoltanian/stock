@@ -1,0 +1,151 @@
+import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
+
+import { fxDaily, indexDaily, instrument } from "@/db/schema";
+import { tehranDate } from "@/lib/dates";
+import { computeFees } from "@/lib/fees/calculate";
+import { replay, type LedgerProblem } from "@/lib/ledger/engine";
+import { ensureInstrument, refreshQuotes, storedHistory, syncIndex, syncUsdt, type Quote } from "@/lib/market/service";
+import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
+
+import { feeSchedule, loadEvents, type WorkspaceCtx } from "./service";
+import { consolidate, dailyPerformance, valueHoldings } from "./valuation";
+
+async function bestEffort<T>(label: string, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    console.warn(`[overview] ${label} failed:`, (error as Error).message);
+    return null;
+  }
+}
+
+/** Everything the dashboard shows for a set of accounts, valued now. */
+export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSources, accountIds: string[], now = new Date()) {
+  const today = tehranDate(now);
+  const entries = await loadEvents(ctx, accountIds);
+
+  const byAccount = new Map<string, typeof entries>();
+  for (const entry of entries) byAccount.set(entry.accountId, [...(byAccount.get(entry.accountId) ?? []), entry]);
+  const states = [...byAccount.values()].map((list) => replay(list.map((entry) => entry.event)));
+  const problems: LedgerProblem[] = states.flatMap((state) => state.problems);
+  const merged = consolidate(states);
+  const insCodes = [...merged.positions.keys()];
+
+  for (const insCode of insCodes) await bestEffort(`instrument ${insCode}`, () => ensureInstrument(ctx.db, sources, insCode, now));
+  const quotes = await refreshQuotes(ctx.db, sources, insCodes, now);
+  const quoteBy = new Map(quotes.map((quote) => [quote.insCode, quote]));
+  const meta = insCodes.length
+    ? await ctx.db.select().from(instrument).where(inArray(instrument.insCode, insCodes))
+    : [];
+  const metaBy = new Map(meta.map((row) => [row.insCode, row]));
+  const fees = await feeSchedule(ctx.db);
+
+  const sellCost = (insCode: string, valueRial: bigint) => {
+    const inst = metaBy.get(insCode);
+    if (!inst) return 0n;
+    const result = computeFees({ market: inst.market, kind: inst.kind, side: "sell", valueRial, on: today }, fees);
+    return result.feeRial + result.taxRial;
+  };
+
+  const valuation = valueHoldings(merged, new Map(quotes.map((quote) => [quote.insCode, quote.closeRial])), sellCost);
+  const totalMarket = valuation.totals.marketValueRial;
+
+  const rows = valuation.rows.map((row) => {
+    const inst = metaBy.get(row.insCode);
+    const quote: Quote | undefined = quoteBy.get(row.insCode);
+    return {
+      ...row,
+      symbol: inst?.symbol ?? row.insCode,
+      name: inst?.name ?? "",
+      kind: inst?.kind ?? "other",
+      tradeDate: quote?.tradeDate ?? null,
+      verified: quote?.verified ?? false,
+      stale: quote?.stale ?? false,
+      weight: row.marketValueRial !== null && totalMarket > 0n ? Number(row.marketValueRial) / Number(totalMarket) : null,
+    };
+  });
+
+  const since = entries.length ? entries.reduce((min, entry) => (entry.date < min ? entry.date : min), entries[0].date) : null;
+  const series = since ? await performanceSeries(ctx, sources, entries, insCodes, since, today) : [];
+
+  return {
+    since,
+    rows,
+    totals: { ...valuation.totals, realizedPnlRial: merged.realizedPnlRial },
+    series,
+    problems,
+  };
+}
+
+/** Change since the first known value, carrying the last value over days without one. */
+function relativeTo(lookup: Map<string, number>) {
+  let base: number | null = null;
+  let last: number | null = null;
+  return (date: string) => {
+    last = lookup.get(date) ?? last;
+    if (last === null) return null;
+    base ??= last;
+    return last / base - 1;
+  };
+}
+
+async function performanceSeries(
+  ctx: WorkspaceCtx,
+  sources: MarketSources,
+  entries: Awaited<ReturnType<typeof loadEvents>>,
+  insCodes: string[],
+  since: string,
+  today: string,
+) {
+  const [latestIndex] = await ctx.db.select().from(indexDaily).orderBy(desc(indexDaily.tradeDate)).limit(1);
+  if (!latestIndex || latestIndex.fetchedAt.getTime() < Date.now() - 6 * 60 * 60 * 1000) {
+    await bestEffort("index sync", () => syncIndex(ctx.db, sources));
+  }
+  const [todayFx] = await ctx.db
+    .select()
+    .from(fxDaily)
+    .where(and(eq(fxDaily.pair, "USDT_IRR"), eq(fxDaily.rateDate, today)));
+  if (!todayFx || todayFx.fetchedAt.getTime() < Date.now() - 10 * 60 * 1000) {
+    await bestEffort("usdt sync", () => syncUsdt(ctx.db, sources));
+  }
+
+  const [prices, indexRows, fxRows] = await Promise.all([
+    storedHistory(ctx.db, insCodes, since),
+    ctx.db
+      .select()
+      .from(indexDaily)
+      .where(and(eq(indexDaily.indexCode, TEDPIX_INS_CODE), gte(indexDaily.tradeDate, since)))
+      .orderBy(asc(indexDaily.tradeDate)),
+    ctx.db
+      .select()
+      .from(fxDaily)
+      .where(and(eq(fxDaily.pair, "USDT_IRR"), gte(fxDaily.rateDate, since)))
+      .orderBy(asc(fxDaily.rateDate)),
+  ]);
+
+  const closes = new Map<string, Map<string, bigint>>();
+  for (const row of prices) {
+    const byDate = closes.get(row.insCode) ?? new Map<string, bigint>();
+    byDate.set(row.tradeDate, row.closeRial);
+    closes.set(row.insCode, byDate);
+  }
+
+  const dates = [...new Set([since, ...indexRows.map((row) => row.tradeDate), ...prices.map((row) => row.tradeDate), today])]
+    .filter((date) => date >= since && date <= today)
+    .toSorted();
+
+  const performance = dailyPerformance(entries, closes, dates);
+  const indexBy = new Map(indexRows.map((row) => [row.tradeDate, Number(row.value)]));
+  const fxBy = new Map(fxRows.map((row) => [row.rateDate, Number(row.rateRial)]));
+
+  const indexReturn = relativeTo(indexBy);
+  const usdtReturn = relativeTo(fxBy);
+
+  return performance.map((day) => ({
+    date: day.date,
+    netWorthRial: day.netWorthRial,
+    portfolioReturn: day.cumulativeReturn,
+    indexReturn: indexReturn(day.date),
+    usdtReturn: usdtReturn(day.date),
+  }));
+}
