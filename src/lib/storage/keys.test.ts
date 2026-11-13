@@ -12,6 +12,9 @@ describe("object keys", () => {
   it("keeps the extension but drops characters that are unsafe in a key", () => {
     expect(objectKeyFor({ ...base, fileName: "پرتفوی مفید (1).PNG" })).toBe("ws1/2026/11/f00d-1.png");
     expect(objectKeyFor({ ...base, fileName: "../../etc/passwd" })).toBe("ws1/2026/11/f00d-passwd");
+    expect(objectKeyFor({ ...base, fileName: "C:\\Users\\me\\statement.xlsx" })).toBe(
+      "ws1/2026/11/f00d-statement.xlsx",
+    );
   });
 
   it("still produces a key when nothing usable is left of the name", () => {

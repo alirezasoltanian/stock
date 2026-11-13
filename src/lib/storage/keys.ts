@@ -4,7 +4,7 @@ export function objectKeyFor(input: { workspaceId: string; id: string; fileName:
   const year = now.getUTCFullYear();
   const month = String(now.getUTCMonth() + 1).padStart(2, "0");
 
-  const baseName = input.fileName.split(/[\/]/).pop() ?? "";
+  const baseName = input.fileName.split(/[\\/]/).pop() ?? "";
   const dot = baseName.lastIndexOf(".");
   const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
   const ext = dot > 0 ? baseName.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "") : "";
