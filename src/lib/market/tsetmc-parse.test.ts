@@ -29,6 +29,7 @@ describe("instrument search", () => {
       symbol: "فولاد",
       name: "فولاد مبارکه اصفهان",
       market: "tse",
+      active: true,
     });
     expect(results.every((r) => typeof r.insCode === "string")).toBe(true);
   });

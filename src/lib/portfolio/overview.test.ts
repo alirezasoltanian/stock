@@ -53,6 +53,8 @@ describe("portfolio overview", () => {
       marketValueRial: 10_000_000n,
       weight: 1,
     });
+    // Break-even covers the 0.88% a sale costs: 5000 / (1 - 0.0088), rounded up.
+    expect(overview.rows[0].breakEvenRial).toBe(5045n);
     // Liquidation value is net of the 0.38% fee and 0.5% tax on a sale.
     expect(overview.rows[0].liquidationValueRial).toBe(10_000_000n - 38_000n - 50_000n);
     expect(overview.totals.cashRial).toBe(1_000_000n);

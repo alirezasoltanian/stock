@@ -57,6 +57,7 @@ export function HoldingsTable({ rows }: { rows: Row[] }) {
           <TableHead>نماد</TableHead>
           <TableHead className="text-end">تعداد</TableHead>
           <TableHead className="text-end">میانگین خرید</TableHead>
+          <TableHead className="text-end">قیمت سربه‌سر</TableHead>
           <TableHead className="text-end">قیمت پایانی</TableHead>
           <TableHead className="text-end">ارزش پس از کسر هزینه‌ی فروش</TableHead>
           <TableHead className="text-end">سود و زیان</TableHead>
@@ -81,6 +82,7 @@ export function HoldingsTable({ rows }: { rows: Row[] }) {
               </TableCell>
               <TableCell className="text-end tabular-nums">{formatNumberFa(row.quantity)}</TableCell>
               <TableCell className="text-end tabular-nums">{formatRial(row.avgPriceRial)}</TableCell>
+              <TableCell className="text-end tabular-nums text-muted-foreground">{row.breakEvenRial === null ? "—" : formatRial(row.breakEvenRial)}</TableCell>
               <TableCell className="text-end tabular-nums">{row.priceRial === null ? "—" : formatRial(row.priceRial)}</TableCell>
               <TableCell className="text-end tabular-nums">{row.liquidationValueRial === null ? "—" : formatToman(row.liquidationValueRial)}</TableCell>
               <TableCell className="text-end">

@@ -30,6 +30,24 @@ export type ImportRow = {
   pendingRights?: bigint;
 };
 
+/**
+ * The broker shows a value net of sale costs (at most about 1%). If quantity x close is far from it,
+ * the symbol or quantity was probably misread, so the member has to confirm the row.
+ */
+async function valueCheck(sources: MarketSources, insCode: string, quantity: bigint, valueRial: bigint) {
+  let closeRial: bigint;
+  try {
+    closeRial = (await sources.tsetmc.quote(insCode)).closeRial;
+  } catch {
+    return null;
+  }
+  const gross = quantity * closeRial;
+  if (gross === 0n) return null;
+  const ratio = Number(valueRial) / Number(gross);
+  if (ratio > 0.97 && ratio < 1.02) return null;
+  return `ارزشی که کارگزاری نشان داده (${formatNumberFa(valueRial)} ریال) با تعداد × قیمت پایانی (${formatNumberFa(gross)} ریال) نمی‌خواند؛ نماد یا تعداد را چک کنید.`;
+}
+
 /** Matches each row to an instrument and stores the result as a pending proposal. */
 export async function createOpeningImportProposal(
   ctx: WorkspaceCtx,
@@ -54,13 +72,20 @@ export async function createOpeningImportProposal(
     const match = await resolveSymbol(sources, row.symbol, row.description);
     const insCode = match.status === "unresolved" ? null : match.insCode;
     if (row.quantity > 0n) {
+      const checkWarning = insCode && row.valueRial ? await valueCheck(sources, insCode, row.quantity, row.valueRial) : null;
+      // A single look-alike suggestion is confirmed when the broker's own value matches that instrument.
+      const confirmedByValue =
+        match.status === "ambiguous" && match.candidates.length === 1 && Boolean(row.valueRial) && checkWarning === null;
+      const status = confirmedByValue ? "resolved" : checkWarning && match.status === "resolved" ? "ambiguous" : match.status;
       positions.push({
         symbol: row.symbol,
         description: row.description ?? "",
-        status: match.status,
+        status,
         insCode,
         name: match.status === "unresolved" ? "" : match.name,
-        candidates: match.status === "ambiguous" ? match.candidates : [],
+        candidates:
+          match.status === "ambiguous" ? match.candidates : status === "ambiguous" && match.status === "resolved" ? [{ insCode: match.insCode, name: match.name }] : [],
+        checkWarning,
         quantity: row.quantity,
         avgPriceRial: row.avgPriceRial,
         costRial: row.costRial,

@@ -36,6 +36,7 @@ const sources = {
           { insCode: TWIN_B, symbol: "دوقلو", name: "دوقلو دو", market: "ifb" },
         ],
       })[query] ?? [],
+    quote: async (insCode: string) => ({ tradeDate: "2026-11-11", closeRial: insCode === SHABANDAR ? 12_000n : 1n, lastRial: 1n, yesterdayRial: 1n }),
     info: async (insCode: string) => ({
       insCode,
       symbol: { [SHABANDAR]: "شبندر", [TAPICO]: "تاصیکو", [TAPICO_RIGHTS]: "تاصیکوح", [TWIN_A]: "دوقلو", [TWIN_B]: "دوقلو" }[insCode] ?? insCode,
@@ -102,6 +103,45 @@ describe("building an import proposal", () => {
     const { id } = await newProposal();
     await expect(approveProposal(ws(), sources, id)).rejects.toThrow(/ناشناس/);
     expect((await getProposal(ws(), id)).status).toBe("pending");
+  });
+});
+
+describe("checking a row against the value the broker showed", () => {
+  it("asks for confirmation when quantity x close is far from the broker's value", async () => {
+    const { id } = await createOpeningImportProposal(ws(), sources, {
+      accountId,
+      source: "screenshot",
+      date: "2026-11-13",
+      cashRial: null,
+      rows: [
+        // 1000 x 12,000 = 12M; a broker value of 11.9M is within sale costs.
+        { ...rows[0], valueRial: 11_900_000n },
+        // The same instrument claimed at 50M cannot be right.
+        { ...rows[0], valueRial: 50_000_000n },
+      ],
+    });
+    const { payload } = await getProposal(ws(), id);
+    expect(payload.positions[0]).toMatchObject({ status: "resolved", checkWarning: null });
+    expect(payload.positions[1].status).toBe("ambiguous");
+    expect(payload.positions[1].checkWarning).toMatch(/ارزش/);
+  });
+
+  it("accepts a look-alike spelling on its own when the broker's value confirms the instrument", async () => {
+    const { id } = await createOpeningImportProposal(ws(), sources, {
+      accountId,
+      source: "screenshot",
+      date: "2026-11-13",
+      cashRial: null,
+      // Read as شبندز instead of شبندر; 1000 x 12,000 matches the 11.9M the broker showed.
+      rows: [
+        { ...rows[0], symbol: "شبندز", valueRial: 11_900_000n },
+        { ...rows[0], symbol: "شبندز", valueRial: null as unknown as bigint },
+      ],
+    });
+    const { payload } = await getProposal(ws(), id);
+    expect(payload.positions[0]).toMatchObject({ status: "resolved", insCode: SHABANDAR });
+    // Without a broker value there is nothing to confirm it, so it stays a suggestion.
+    expect(payload.positions[1]).toMatchObject({ status: "ambiguous", insCode: SHABANDAR });
   });
 });
 

@@ -36,11 +36,19 @@ export async function getText(url: string, { timeoutMs = 10_000 } = {}) {
   await acquire();
   try {
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(url, {
-        headers: { "user-agent": USER_AGENT, accept: "application/json" },
-        signal: AbortSignal.timeout(timeoutMs),
-        cache: "no-store",
-      });
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          headers: { "user-agent": USER_AGENT, accept: "application/json" },
+          signal: AbortSignal.timeout(timeoutMs),
+          cache: "no-store",
+        });
+      } catch (error) {
+        // Timeouts and dropped connections are common on these sources; try once more.
+        if (attempt >= 1) throw new SourceError(`${new URL(url).host} did not answer: ${(error as Error).message}`);
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        continue;
+      }
       if (response.ok) return await response.text();
       const retryable = response.status === 429 || response.status >= 500;
       if (!retryable || attempt >= 1) throw new SourceError(`${response.status} from ${new URL(url).host}`, response.status);

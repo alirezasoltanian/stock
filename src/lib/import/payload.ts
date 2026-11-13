@@ -17,6 +17,8 @@ export const importPosition = z.object({
   /** The broker's own numbers, kept to check our valuation after import. */
   closeRial: big.nullable().default(null),
   valueRial: big.nullable().default(null),
+  /** Set when quantity x close disagrees with the value the broker showed. */
+  checkWarning: z.string().nullable().default(null),
   /** Left out of the import by the member. */
   excluded: z.boolean().default(false),
 });

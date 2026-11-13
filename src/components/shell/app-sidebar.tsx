@@ -22,7 +22,15 @@ import { formatNumberFa } from "@/lib/format";
 import { navItems } from "./nav";
 import { UserMenu } from "./user-menu";
 
-export function AppSidebar({ workspaceName, username }: { workspaceName: string; username: string }) {
+export function AppSidebar({
+  workspaceName,
+  username,
+  pendingProposals,
+}: {
+  workspaceName: string;
+  username: string;
+  pendingProposals: number;
+}) {
   const pathname = usePathname();
 
   return (
@@ -67,6 +75,11 @@ export function AppSidebar({ workspaceName, username }: { workspaceName: string;
                       <item.icon />
                       <span>{item.title}</span>
                     </SidebarMenuButton>
+                  )}
+                  {item.href === "/proposals" && pendingProposals > 0 && (
+                    <SidebarMenuBadge>
+                      <Badge>{formatNumberFa(pendingProposals)}</Badge>
+                    </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
               ))}

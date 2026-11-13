@@ -2,6 +2,11 @@ import type { Metadata } from "next";
 import { inArray } from "drizzle-orm";
 import { notFound } from "next/navigation";
 
+import { GiftIcon } from "lucide-react";
+
+import { EntitlementsTable } from "@/components/import/entitlements-card";
+import { entitlementViews } from "@/components/import/entitlement-views";
+import { ImportCard } from "@/components/import/import-card";
 import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { CashDialog, OpeningBalanceForm, ReverseEntryButton, TradeDialog } from "@/components/portfolio/ledger-forms";
 import { Badge } from "@/components/ui/badge";
@@ -15,6 +20,7 @@ import { formatJalali, formatNumberFa, formatRial, formatToman } from "@/lib/for
 import { liveSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { listAccounts, loadEntries } from "@/lib/portfolio/service";
+import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
 
 export const metadata: Metadata = { title: "حساب" };
 
@@ -37,7 +43,11 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
   const account = (await listAccounts(ctx)).find((item) => item.id === id);
   if (!account) notFound();
 
-  const [entries, overview] = await Promise.all([loadEntries(ctx, [id]), portfolioOverview(ctx, liveSources, [id])]);
+  const [entries, overview, pendingEntitlements] = await Promise.all([
+    loadEntries(ctx, [id]),
+    portfolioOverview(ctx, liveSources, [id]),
+    pendingEntitlementsWithValue(ctx, [id]),
+  ]);
   const insCodes = [...new Set(entries.flatMap((entry) => (entry.insCode ? [entry.insCode] : [])))];
   const symbols = new Map(
     (insCodes.length ? await ctx.db.select({ insCode: instrument.insCode, symbol: instrument.symbol }).from(instrument).where(inArray(instrument.insCode, insCodes)) : []).map(
@@ -67,13 +77,40 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
       </div>
 
       {!hasOpening && canWrite && (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle>تراز افتتاحیه</CardTitle>
+              <CardDescription>
+                وضعیت فعلی حساب را از کارگزاری بیاورید. فایل یا تصویر خوانده می‌شود و قبل از ثبت، همه‌چیز را برای تأیید به شما نشان می‌دهد.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <ImportCard accountId={id} />
+            </CardContent>
+          </Card>
+          <details className="rounded-xl border px-4 py-3">
+            <summary className="cursor-pointer text-sm font-medium">یا دستی وارد کنید</summary>
+            <div className="pt-4">
+              <OpeningBalanceForm accountId={id} today={today} />
+            </div>
+          </details>
+        </>
+      )}
+
+      {pendingEntitlements.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>تراز افتتاحیه</CardTitle>
-            <CardDescription>وضعیت فعلی حساب را از پنل کارگزاری وارد کنید: هر نماد با تعداد و میانگین قیمت، و مانده‌ی نقد.</CardDescription>
+            <CardTitle className="flex items-center gap-2">
+              <GiftIcon className="size-4" /> در انتظار واریز
+            </CardTitle>
+            <CardDescription>
+              سهام جایزه و حق تقدمی که به این حساب تعلق گرفته ولی هنوز واریز نشده. در ارزش حساب حساب نمی‌شوند؛ وقتی در کارگزاری دیدید،
+              «واریز شد» را بزنید.
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <OpeningBalanceForm accountId={id} today={today} />
+            <EntitlementsTable items={entitlementViews(pendingEntitlements)} today={today} editable={canWrite} />
           </CardContent>
         </Card>
       )}

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AlertTriangleIcon, BriefcaseBusinessIcon } from "lucide-react";
+import { AlertTriangleIcon, BriefcaseBusinessIcon, GiftIcon } from "lucide-react";
 
 import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { PerformanceChart } from "@/components/portfolio/performance-chart";
@@ -11,10 +11,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
-import { formatJalali, formatPercent, formatToman } from "@/lib/format";
+import { formatJalali, formatNumberFa, formatPercent, formatToman } from "@/lib/format";
 import { liveSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { listAccounts, listPortfolios } from "@/lib/portfolio/service";
+import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
 
 export const metadata: Metadata = { title: "داشبورد" };
 
@@ -57,6 +58,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const selected = portfolios.find((portfolio) => portfolio.id === params.portfolio);
   const accountIds = selected ? selected.accountIds : accounts.map((account) => account.id);
   const overview = await portfolioOverview(ctx, liveSources, accountIds);
+  const entitlements = await pendingEntitlementsWithValue(ctx, accountIds);
+  const entitlementValue = entitlements.reduce((sum, item) => sum + (item.estimateRial ?? 0n), 0n);
   const comparison = await Promise.all(
     portfolios.map(async (portfolio) => ({ portfolio, overview: await portfolioOverview(ctx, liveSources, portfolio.accountIds) })),
   );
@@ -93,6 +96,22 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           <AlertDescription>
             {totals.missingPrices.length > 0 && <p>برای {totals.missingPrices.length} نماد قیمتی در دست نیست و در جمع‌ها حساب نشده است.</p>}
             {overview.problems.length > 0 && <p>{overview.problems.length} رویداد دفتر کل اعمال نشد؛ صفحه‌ی حساب را ببینید.</p>}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {entitlements.length > 0 && (
+        <Alert>
+          <GiftIcon />
+          <AlertTitle>
+            {formatNumberFa(entitlements.length)} مورد سهام جایزه یا حق تقدم در انتظار واریز
+            {entitlementValue > 0n && ` (حدود ${formatToman(entitlementValue)})`}
+          </AlertTitle>
+          <AlertDescription>
+            <p>
+              به حساب‌ها تعلق گرفته ولی هنوز واریز نشده، برای همین در ارزش خالص حساب نمی‌شود:{" "}
+              {[...new Set(entitlements.map((item) => item.symbol))].join("، ")}. وقتی واریز شد، در صفحه‌ی همان حساب تأییدش کنید.
+            </p>
           </AlertDescription>
         </Alert>
       )}

@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 
-import { entitlement, instrument } from "@/db/schema";
+import { entitlement, instrument, priceDaily } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
@@ -82,4 +82,24 @@ export async function dismissEntitlement(ctx: WorkspaceCtx, id: string) {
     .where(and(eq(entitlement.id, id), eq(entitlement.organizationId, ctx.organizationId), eq(entitlement.status, "pending")))
     .returning({ id: entitlement.id });
   if (!row) throw new Error("This entitlement is no longer pending");
+}
+
+/**
+ * Pending entitlements with a rough value: bonus shares at the company's last close,
+ * rights at the last close minus the 1,000-rial subscription price.
+ */
+export async function pendingEntitlementsWithValue(ctx: WorkspaceCtx, accountIds: string[]) {
+  const items = await listEntitlements(ctx, accountIds, "pending");
+  const valued = [];
+  for (const item of items) {
+    const [last] = await ctx.db
+      .select({ closeRial: priceDaily.closeRial })
+      .from(priceDaily)
+      .where(eq(priceDaily.insCode, item.insCode))
+      .orderBy(desc(priceDaily.tradeDate))
+      .limit(1);
+    const perShare = last ? (item.kind === "rights" ? last.closeRial - 1000n : last.closeRial) : null;
+    valued.push({ ...item, estimateRial: perShare !== null && perShare > 0n ? perShare * item.quantity : null });
+  }
+  return valued;
 }

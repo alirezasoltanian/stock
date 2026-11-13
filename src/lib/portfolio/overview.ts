@@ -53,8 +53,13 @@ export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSource
   const rows = valuation.rows.map((row) => {
     const inst = metaBy.get(row.insCode);
     const quote: Quote | undefined = quoteBy.get(row.insCode);
+    // Price at which a sale, after its fee and tax, gives back exactly the cost.
+    const saleCost = sellCost(row.insCode, row.costRial);
+    const net = row.quantity * (row.costRial - saleCost);
+    const breakEvenRial = net > 0n ? (row.costRial * row.costRial + net - 1n) / net : null;
     return {
       ...row,
+      breakEvenRial,
       symbol: inst?.symbol ?? row.insCode,
       name: inst?.name ?? "",
       kind: inst?.kind ?? "other",

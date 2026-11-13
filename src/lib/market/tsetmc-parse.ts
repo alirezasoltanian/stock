@@ -43,18 +43,20 @@ const searchSchema = z.object({
       lVal18AFC: z.string(),
       lVal30: z.string(),
       flow: z.number(),
+      lastDate: z.number().optional(),
     }),
   ),
 });
 
-export type SearchResult = { insCode: string; symbol: string; name: string; market: Market };
+/** `active` is false for old or delisted instruments that still show up in search. */
+export type SearchResult = { insCode: string; symbol: string; name: string; market: Market; active: boolean };
 
 export function parseSearch(raw: string): SearchResult[] {
   const { instrumentSearch } = searchSchema.parse(JSON.parse(raw));
   return instrumentSearch.flatMap((item) => {
     const symbol = normalizeFa(item.lVal18AFC);
     const market = marketFromFlow(item.flow, symbol);
-    return market ? [{ insCode: item.insCode, symbol, name: normalizeFa(item.lVal30), market }] : [];
+    return market ? [{ insCode: item.insCode, symbol, name: normalizeFa(item.lVal30), market, active: item.lastDate !== 0 }] : [];
   });
 }
 

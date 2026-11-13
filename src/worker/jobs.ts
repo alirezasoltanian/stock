@@ -7,6 +7,7 @@ import { ledgerEntry } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
+import { expireProposals } from "@/lib/proposals/service";
 
 export type JobDefinition = {
   name: string;
@@ -49,6 +50,14 @@ export const jobs: JobDefinition[] = [
     handler: async () => {
       const rate = await syncUsdt(db, liveSources);
       console.log(`[worker] usdt ${rate} rial`);
+    },
+  },
+  {
+    name: "proposals.expire",
+    cron: "*/15 * * * *",
+    handler: async () => {
+      const expired = await expireProposals(db);
+      if (expired > 0) console.log(`[worker] expired ${expired} proposal(s)`);
     },
   },
   {

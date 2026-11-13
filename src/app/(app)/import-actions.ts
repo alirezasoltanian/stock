@@ -1,0 +1,137 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+
+import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { tehranDate } from "@/lib/dates";
+import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
+import { readScreenshot, screenshotToImport } from "@/lib/import/screenshot";
+import { liveSources } from "@/lib/market/sources";
+import { LedgerRejectedError, listAccounts } from "@/lib/portfolio/service";
+import { formInteger, formJalaliDate } from "@/lib/portfolio/input";
+import { creditEntitlement, dismissEntitlement } from "@/lib/proposals/entitlements";
+import {
+  ProposalNotPendingError,
+  approveProposal,
+  createOpeningImportProposal,
+  rejectProposal,
+  updateOpeningImport,
+} from "@/lib/proposals/service";
+import { fileStorage } from "@/lib/storage";
+
+export type ImportResult = { ok: true; proposalId: string } | { ok: false; error: string };
+export type ActionResult = { ok: true } | { ok: false; error: string };
+
+const MAX_BYTES = 10 * 1024 * 1024;
+const EXCEL_TYPES = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"];
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+function failure(error: unknown): { ok: false; error: string } {
+  if (error instanceof ProposalNotPendingError || error instanceof ForbiddenError) return { ok: false, error: error.message };
+  if (error instanceof LedgerRejectedError) return { ok: false, error: "دفتر کل این تغییر را نپذیرفت." };
+  if (error instanceof z.ZodError) return { ok: false, error: "ورودی‌ها کامل یا درست نیستند." };
+  console.error("[import action]", error);
+  return { ok: false, error: (error as Error).message || "کار انجام نشد." };
+}
+
+/** Reads an uploaded Mofid Excel export or a screenshot and turns it into a proposal to review. */
+export async function startImportAction(formData: FormData): Promise<ImportResult> {
+  try {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const accountId = z.uuid().parse(formData.get("accountId"));
+    if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) throw new Error("Account not found in this workspace");
+    const file = formData.get("file");
+    if (!(file instanceof File) || file.size === 0) return { ok: false, error: "فایلی انتخاب نشده." };
+    if (file.size > MAX_BYTES) return { ok: false, error: "فایل بزرگ‌تر از ۱۰ مگابایت است." };
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const isExcel = EXCEL_TYPES.includes(file.type) || file.name.toLowerCase().endsWith(".xlsx");
+    const isImage = IMAGE_TYPES.includes(file.type);
+    if (!isExcel && !isImage) return { ok: false, error: "فقط فایل اکسل (xlsx) یا تصویر (png، jpg، webp) پذیرفته می‌شود." };
+
+    const stored = await fileStorage().put({
+      workspaceId: ctx.organizationId,
+      fileName: file.name,
+      contentType: file.type || (isExcel ? EXCEL_TYPES[0] : "image/png"),
+      body: bytes,
+    });
+
+    let created;
+    if (isExcel) {
+      const parsed = await parseMofidPortfolio(bytes);
+      created = await createOpeningImportProposal(ctx, liveSources, {
+        accountId,
+        source: "mofid_excel",
+        date: tehranDate(),
+        cashRial: null,
+        rows: parsed.rows,
+        expectedTotalValueRial: parsed.totalValueRial,
+        warnings: ["مانده‌ی نقد در خروجی اکسل نیست؛ آن را از پنل کارگزاری بنویسید."],
+        fileKey: stored.key,
+      });
+    } else {
+      const reading = screenshotToImport(await readScreenshot(bytes, file.type));
+      if (reading.rows.length === 0) return { ok: false, error: reading.warnings[0] ?? "از این تصویر ردیفی خوانده نشد." };
+      created = await createOpeningImportProposal(ctx, liveSources, {
+        accountId,
+        source: "screenshot",
+        date: tehranDate(),
+        cashRial: reading.cashRial,
+        rows: reading.rows,
+        warnings: reading.warnings,
+        fileKey: stored.key,
+      });
+    }
+    revalidatePath("/proposals");
+    return { ok: true, proposalId: created.id };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+const editSchema = z.object({
+  proposalId: z.uuid(),
+  date: formJalaliDate().optional(),
+  cashRial: z.string().optional(),
+  positions: z.array(z.object({ index: z.number().int().min(0), insCode: z.string().regex(/^\d+$/).optional(), excluded: z.boolean().optional() })).optional(),
+});
+
+export async function editImportAction(input: z.input<typeof editSchema>): Promise<ActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ proposal: ["approve"] });
+    const data = editSchema.parse(input);
+    const cash = data.cashRial === undefined ? undefined : data.cashRial.trim() === "" ? null : formInteger().parse(data.cashRial);
+    await updateOpeningImport(ctx, data.proposalId, { date: data.date, cashRial: cash, positions: data.positions });
+    revalidatePath(`/proposals/${data.proposalId}`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function decideProposalAction(input: { proposalId: string; decision: "approve" | "reject" }): Promise<ActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ proposal: ["approve"] });
+    const id = z.uuid().parse(input.proposalId);
+    if (input.decision === "approve") await approveProposal(ctx, liveSources, id);
+    else await rejectProposal(ctx, id);
+    for (const path of ["/proposals", "/dashboard", "/portfolios"]) revalidatePath(path, "layout");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function resolveEntitlementAction(input: { id: string; decision: "credit" | "dismiss"; date?: string }): Promise<ActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const id = z.uuid().parse(input.id);
+    if (input.decision === "credit") await creditEntitlement(ctx, liveSources, id, formJalaliDate().parse(input.date ?? ""));
+    else await dismissEntitlement(ctx, id);
+    for (const path of ["/dashboard", "/portfolios"]) revalidatePath(path, "layout");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}

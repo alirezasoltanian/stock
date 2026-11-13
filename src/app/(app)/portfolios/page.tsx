@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
+import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { WalletIcon } from "lucide-react";
 
 import { NewAccountDialog, NewHolderDialog, PortfolioDialog } from "@/components/portfolio/account-dialogs";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ledgerEntry } from "@/db/schema";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { formatNumberFa } from "@/lib/format";
@@ -23,6 +26,11 @@ export default async function PortfoliosPage() {
     listAccounts(ctx),
     listPortfolios(ctx),
   ]);
+  const withLedger = new Set(
+    (await ctx.db.selectDistinct({ accountId: ledgerEntry.accountId }).from(ledgerEntry).where(eq(ledgerEntry.organizationId, ctx.organizationId))).map(
+      (row) => row.accountId,
+    ),
+  );
   const accountTitle = (account: (typeof accounts)[number]) =>
     `${account.holderName} · ${account.brokerName}${account.label ? ` (${account.label})` : ""}`;
   const accountOptions = accounts.map((account) => ({ id: account.id, title: accountTitle(account) }));
@@ -72,6 +80,7 @@ export default async function PortfoliosPage() {
                   <TableHead>سهامدار</TableHead>
                   <TableHead>کارگزاری</TableHead>
                   <TableHead>پورتفولیوها</TableHead>
+                  <TableHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -92,6 +101,17 @@ export default async function PortfoliosPage() {
                             {portfolio.name}
                           </Badge>
                         ))}
+                    </TableCell>
+                    <TableCell className="text-end">
+                      {withLedger.has(account.id) ? (
+                        <Link href={`/accounts/${account.id}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
+                          مشاهده
+                        </Link>
+                      ) : (
+                        <Link href={`/accounts/${account.id}`} className={buttonVariants({ size: "sm" })}>
+                          ثبت تراز افتتاحیه
+                        </Link>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
