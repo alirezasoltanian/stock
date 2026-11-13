@@ -2,23 +2,18 @@
 
 import { usePathname, useRouter } from "next/navigation";
 
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { OptionSelect, type Option } from "@/components/option-select";
 
-export function ScopeSelect({ value, options }: { value: string; options: { value: string; label: string }[] }) {
+export function ScopeSelect({ value, options }: { value: string; options: Option<string>[] }) {
   const router = useRouter();
   const pathname = usePathname();
 
   return (
-    <NativeSelect
+    <OptionSelect
       aria-label="کدام دارایی‌ها"
       value={value}
-      onChange={(event) => router.push(event.target.value === "all" ? pathname : `${pathname}?portfolio=${event.target.value}`)}
-    >
-      {options.map((option) => (
-        <NativeSelectOption key={option.value} value={option.value}>
-          {option.label}
-        </NativeSelectOption>
-      ))}
-    </NativeSelect>
+      options={options}
+      onValueChange={(next) => router.push(next === "all" ? pathname : `${pathname}?portfolio=${next}`)}
+    />
   );
 }

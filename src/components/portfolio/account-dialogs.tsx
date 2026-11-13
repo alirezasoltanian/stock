@@ -9,6 +9,7 @@ import {
   createPortfolioAction,
   setPortfolioAccountsAction,
 } from "@/app/(app)/portfolio-actions";
+import { OptionSelect } from "@/components/option-select";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -22,7 +23,6 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
 import { useAction } from "./use-action";
 
@@ -89,13 +89,12 @@ export function NewAccountDialog({ holders, brokers }: { holders: { id: string; 
         <FieldGroup>
           <Field>
             <FieldLabel htmlFor="account-holder">سهامدار</FieldLabel>
-            <NativeSelect id="account-holder" value={holderId} onChange={(event) => setHolderId(event.target.value)}>
-              {holders.map((holder) => (
-                <NativeSelectOption key={holder.id} value={holder.id}>
-                  {holder.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <OptionSelect
+              id="account-holder"
+              value={holderId}
+              onValueChange={setHolderId}
+              options={holders.map((holder) => ({ value: holder.id, label: holder.name }))}
+            />
           </Field>
           <Field>
             <FieldLabel htmlFor="account-broker">کارگزاری</FieldLabel>

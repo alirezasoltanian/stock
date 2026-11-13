@@ -9,6 +9,7 @@ import {
   recordTradeAction,
   reverseEntryAction,
 } from "@/app/(app)/portfolio-actions";
+import { OptionSelect } from "@/components/option-select";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,7 +22,6 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
@@ -235,13 +235,7 @@ export function CashDialog({ accountId, today }: { accountId: string; today: str
         <FieldGroup>
           <Field>
             <FieldLabel htmlFor="cash-kind">نوع</FieldLabel>
-            <NativeSelect id="cash-kind" value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-              {cashKinds.map((item) => (
-                <NativeSelectOption key={item.value} value={item.value}>
-                  {item.label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <OptionSelect id="cash-kind" value={kind} onValueChange={setKind} options={[...cashKinds]} />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <DateField id="cash-date" value={date} onChange={setDate} />

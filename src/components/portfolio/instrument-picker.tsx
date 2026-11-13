@@ -1,17 +1,25 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckIcon, ChevronsUpDownIcon, LoaderIcon } from "lucide-react";
+import { LoaderIcon } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from "@/components/ui/combobox";
 import { cn } from "@/lib/utils";
 
 export type PickedInstrument = { insCode: string; symbol: string; name: string };
+type Result = PickedInstrument & { market: string };
 
 const marketLabel: Record<string, string> = { tse: "بورس", ifb: "فرابورس", ime: "بورس کالا" };
+const labelOf = (item: PickedInstrument) => `${item.symbol} — ${item.name}`;
 
+/** Searches TSETMC as you type; results come from the server, so the list is not filtered locally. */
 export function InstrumentPicker({
   value,
   onChange,
@@ -21,20 +29,21 @@ export function InstrumentPicker({
   onChange: (value: PickedInstrument) => void;
   className?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<(PickedInstrument & { market: string })[]>([]);
+  const [query, setQuery] = useState(value ? labelOf(value) : "");
+  const [results, setResults] = useState<Result[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (query.trim().length < 2) return;
+    const text = query.trim();
+    // Selecting an item puts its label in the input; that is not a new search.
+    if (text.length < 2 || (value && text === labelOf(value))) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setLoading(true);
       setError(null);
       try {
-        const response = await fetch(`/api/instruments/search?q=${encodeURIComponent(query.trim())}`, { signal: controller.signal });
+        const response = await fetch(`/api/instruments/search?q=${encodeURIComponent(text)}`, { signal: controller.signal });
         const body = await response.json();
         setResults(body.results ?? []);
         if (body.error) setError(body.error);
@@ -48,44 +57,39 @@ export function InstrumentPicker({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query]);
+  }, [query, value]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger render={<Button variant="outline" aria-label="انتخاب نماد" className={cn("w-full justify-between font-normal", className)} />}>
-        {value ? `${value.symbol} — ${value.name}` : <span className="text-muted-foreground">انتخاب نماد</span>}
-        <ChevronsUpDownIcon className="opacity-50" />
-      </PopoverTrigger>
-      <PopoverContent className="w-80 p-0" align="start">
-        <Command shouldFilter={false}>
-          <CommandInput placeholder="نماد یا نام شرکت…" value={query} onValueChange={setQuery} />
-          <CommandList>
-            {loading && (
-              <div className="flex items-center justify-center gap-2 p-3 text-sm text-muted-foreground">
-                <LoaderIcon className="size-4 animate-spin" /> در حال جستجو
-              </div>
-            )}
-            {!loading && <CommandEmpty>{error ?? (query.trim().length < 2 ? "دست‌کم دو حرف بنویسید." : "نمادی پیدا نشد.")}</CommandEmpty>}
-            <CommandGroup>
-              {results.map((item) => (
-                <CommandItem
-                  key={item.insCode}
-                  value={item.insCode}
-                  onSelect={() => {
-                    onChange({ insCode: item.insCode, symbol: item.symbol, name: item.name });
-                    setOpen(false);
-                  }}
-                >
-                  <CheckIcon className={cn("size-4", value?.insCode === item.insCode ? "opacity-100" : "opacity-0")} />
-                  <span className="font-medium">{item.symbol}</span>
-                  <span className="truncate text-muted-foreground">{item.name}</span>
-                  <span className="ms-auto text-xs text-muted-foreground">{marketLabel[item.market]}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <Combobox<Result>
+      items={results}
+      filter={null}
+      value={value ? { ...value, market: "" } : null}
+      onValueChange={(next) => next && onChange({ insCode: next.insCode, symbol: next.symbol, name: next.name })}
+      inputValue={query}
+      onInputValueChange={setQuery}
+      itemToStringLabel={labelOf}
+      isItemEqualToValue={(a, b) => a.insCode === b.insCode}
+    >
+      <ComboboxInput placeholder="نماد یا نام شرکت…" aria-label="نماد" className={cn("w-full", className)} />
+      <ComboboxContent>
+        {loading && (
+          <div className="flex items-center justify-center gap-2 p-3 text-sm text-muted-foreground">
+            <LoaderIcon className="size-4 animate-spin" /> در حال جستجو
+          </div>
+        )}
+        {!loading && (
+          <ComboboxEmpty>{error ?? (query.trim().length < 2 ? "دست‌کم دو حرف بنویسید." : "نمادی پیدا نشد.")}</ComboboxEmpty>
+        )}
+        <ComboboxList>
+          {(item: Result) => (
+            <ComboboxItem key={item.insCode} value={item}>
+              <span className="font-medium">{item.symbol}</span>
+              <span className="truncate text-muted-foreground">{item.name}</span>
+              <span className="ms-auto text-xs text-muted-foreground">{marketLabel[item.market]}</span>
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
   );
 }
