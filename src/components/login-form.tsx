@@ -2,7 +2,6 @@
 
 import { FormEvent, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
@@ -17,7 +16,6 @@ const loginSchema = z.object({
 type FieldErrors = Partial<Record<keyof z.infer<typeof loginSchema>, string>>;
 
 export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
-  const router = useRouter();
   const [errors, setErrors] = useState<FieldErrors>({});
   const [isLoading, setIsLoading] = useState(false);
   const [formError, setFormError] = useState("");
@@ -39,16 +37,17 @@ export function LoginForm({ signupEnabled }: { signupEnabled: boolean }) {
     setErrors({});
     setFormError("");
     setIsLoading(true);
-    const { error } = await authClient.signIn.username(result.data);
-    setIsLoading(false);
-
-    if (error) {
+    try {
+      const { error } = await authClient.signIn.username(result.data);
+      if (!error) {
+        window.location.replace("/dashboard");
+        return;
+      }
       setFormError(error.message || "نام کاربری یا گذرواژه درست نیست.");
-      return;
+    } catch {
+      setFormError("ورود انجام نشد. دوباره تلاش کنید.");
     }
-
-    router.replace("/dashboard");
-    router.refresh();
+    setIsLoading(false);
   }
 
   return (

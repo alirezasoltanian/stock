@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { FileSpreadsheetIcon, ImageIcon, LoaderIcon } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/toast";
 
 import { startImportAction } from "@/app/(app)/import-actions";
 import { Button } from "@/components/ui/button";

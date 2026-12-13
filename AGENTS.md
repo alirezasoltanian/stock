@@ -1,3 +1,17 @@
 # UI components
 
-For user-interface work, first look for a matching component in `src/components/ui` and use it. If it is missing, add the matching shadcn base component there before using it. Keep new UI components consistent with the `base-nova` style in `components.json`.
+UI SDK (`@ui-sdk/react` and `@ui-sdk/core`) is the base for all interactive UI primitives, styled consistently with `base-nova` in `components.json`.
+
+For user-interface work, first look for a matching component in `src/components/ui` and use it. If it is missing, add it in `src/components/ui` built on `@ui-sdk/react` (or `@ui-sdk/core` when `@ui-sdk/react` does not ship it) in the `base-nova` style.
+
+Before using or adding UI SDK components, follow the `ui-sdk` skill if installed and read `node_modules/@ui-sdk/react/docs/llms.txt`. When creating a custom UI SDK component or behavior, find the relevant heading in `node_modules/@ui-sdk/react/docs/core.md` and read `node_modules/@ui-sdk/react/docs/rendering.md`.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

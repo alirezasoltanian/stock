@@ -71,7 +71,7 @@ export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSource
   });
 
   const since = entries.length ? entries.reduce((min, entry) => (entry.date < min ? entry.date : min), entries[0].date) : null;
-  const series = since ? await performanceSeries(ctx, sources, entries, insCodes, since, today) : [];
+  const series = since ? await performanceSeries(ctx, sources, entries, insCodes, since, today, now) : [];
 
   return {
     since,
@@ -101,17 +101,18 @@ async function performanceSeries(
   insCodes: string[],
   since: string,
   today: string,
+  now: Date,
 ) {
   const [latestIndex] = await ctx.db.select().from(indexDaily).orderBy(desc(indexDaily.tradeDate)).limit(1);
-  if (!latestIndex || latestIndex.fetchedAt.getTime() < Date.now() - 6 * 60 * 60 * 1000) {
+  if (!latestIndex || latestIndex.fetchedAt.getTime() < now.getTime() - 6 * 60 * 60 * 1000) {
     await bestEffort("index sync", () => syncIndex(ctx.db, sources));
   }
   const [todayFx] = await ctx.db
     .select()
     .from(fxDaily)
     .where(and(eq(fxDaily.pair, "USDT_IRR"), eq(fxDaily.rateDate, today)));
-  if (!todayFx || todayFx.fetchedAt.getTime() < Date.now() - 10 * 60 * 1000) {
-    await bestEffort("usdt sync", () => syncUsdt(ctx.db, sources));
+  if (!todayFx || todayFx.fetchedAt.getTime() < now.getTime() - 10 * 60 * 1000) {
+    await bestEffort("usdt sync", () => syncUsdt(ctx.db, sources, now));
   }
 
   const [prices, indexRows, fxRows] = await Promise.all([

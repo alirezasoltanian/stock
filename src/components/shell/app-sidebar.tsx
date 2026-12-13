@@ -69,7 +69,7 @@ export function AppSidebar({
                   ) : (
                     <SidebarMenuButton
                       isActive={pathname === item.href || pathname.startsWith(`${item.href}/`) || (item.href === "/portfolios" && pathname.startsWith("/accounts"))}
-                      tooltip={item.title}
+                      tooltip={{ children: item.title, side: "left" }}
                       render={<Link href={item.href} />}
                     >
                       <item.icon />

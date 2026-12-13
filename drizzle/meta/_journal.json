@@ -50,6 +50,13 @@
       "when": 1794586603241,
       "tag": "0006_proposals_entitlements",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794596441579,
+      "tag": "0007_conversations",
+      "breakpoints": true
     }
   ]
 }

@@ -5,7 +5,7 @@ import { WalletIcon } from "lucide-react";
 
 import { NewAccountDialog, NewHolderDialog, PortfolioDialog } from "@/components/portfolio/account-dialogs";
 import { Badge } from "@/components/ui/badge";
-import { buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -121,7 +121,10 @@ export default async function PortfoliosPage() {
         </CardContent>
       </Card>
 
-      <div className="flex items-center justify-between gap-3">
+      <div
+        className="flex items-center justify-between gap-3"
+        data-portfolio-create={canWrite ? (accounts.length > 0 ? "available" : "no-accounts") : "read-only"}
+      >
         <h2 className="text-lg font-semibold">پورتفولیوها</h2>
         {canWrite && accounts.length > 0 && <PortfolioDialog accounts={accountOptions} />}
       </div>

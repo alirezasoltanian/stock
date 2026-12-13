@@ -36,7 +36,7 @@ export function UserMenu({ username }: { username: string }) {
             <ChevronsUpDownIcon className="ms-auto size-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="end" className="min-w-48">
-            <DropdownMenuItem variant="destructive" onClick={signOut}>
+            <DropdownMenuItem variant="destructive" onSelect={signOut}>
               <LogOutIcon />
               خروج
             </DropdownMenuItem>

@@ -9,6 +9,7 @@ import {
   createPortfolioAction,
   setPortfolioAccountsAction,
 } from "@/app/(app)/portfolio-actions";
+import { useNewPortfolioController } from "@/components/assistant/app-actions";
 import { OptionSelect } from "@/components/option-select";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { newPortfolioTitle } from "@/lib/agent/app-actions";
 
 import { useAction } from "./use-action";
 
@@ -148,12 +150,13 @@ export function PortfolioDialog({
   const [name, setName] = useState(portfolio?.name ?? "");
   const [selected, setSelected] = useState<string[]>(portfolio?.accountIds ?? []);
   const { pending, execute } = useAction();
+  const createController = useNewPortfolioController();
 
   const toggle = (id: string, checked: boolean) =>
     setSelected((current) => (checked ? [...current, id] : current.filter((item) => item !== id)));
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={setOpen} controller={portfolio ? undefined : createController}>
       <DialogTrigger render={<Button variant={portfolio ? "ghost" : "default"} size={portfolio ? "sm" : "default"} />}>
         {portfolio ? "ویرایش حساب‌ها" : (
           <>
@@ -161,9 +164,12 @@ export function PortfolioDialog({
           </>
         )}
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent
+        initialFocus={portfolio ? undefined : "#portfolio-name"}
+        data-new-portfolio-dialog={portfolio ? undefined : ""}
+      >
         <DialogHeader>
-          <DialogTitle>{portfolio ? `حساب‌های ${portfolio.name}` : "پورتفولیوی جدید"}</DialogTitle>
+          <DialogTitle>{portfolio ? `حساب‌های ${portfolio.name}` : newPortfolioTitle}</DialogTitle>
           <DialogDescription>حساب‌هایی که با هم دیده می‌شوند. یک حساب می‌تواند در چند پورتفولیو باشد.</DialogDescription>
         </DialogHeader>
         <FieldGroup>

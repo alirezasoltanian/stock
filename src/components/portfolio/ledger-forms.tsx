@@ -140,7 +140,7 @@ export function TradeDialog({ accountId, today }: { accountId: string; today: st
           <DialogDescription>معامله‌ای که در کارگزاری انجام داده‌اید.</DialogDescription>
         </DialogHeader>
         <FieldGroup>
-          <ToggleGroup value={[side]} onValueChange={(value) => value[0] && setSide(value[0] as "buy" | "sell")} variant="outline">
+          <ToggleGroup aria-label="نوع معامله" value={[side]} onValueChange={(value) => value[0] && setSide(value[0] as "buy" | "sell")} variant="outline">
             <ToggleGroupItem value="buy">خرید</ToggleGroupItem>
             <ToggleGroupItem value="sell">فروش</ToggleGroupItem>
           </ToggleGroup>

@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangleIcon, CheckIcon, XIcon } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/toast";
 
 import { decideProposalAction, editImportAction, type ActionResult } from "@/app/(app)/import-actions";
 import { OptionSelect } from "@/components/option-select";

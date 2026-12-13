@@ -33,6 +33,9 @@ export class SourceError extends Error {
 
 /** GET a URL and return the body as text. Retries once on 429 or 5xx. */
 export async function getText(url: string, { timeoutMs = 10_000 } = {}) {
+  if (process.env.MARKET_OFFLINE === "1") {
+    throw new SourceError("Live market data is disabled for this preview.");
+  }
   await acquire();
   try {
     for (let attempt = 0; ; attempt++) {

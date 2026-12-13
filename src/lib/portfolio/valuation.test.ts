@@ -6,6 +6,7 @@ import { consolidate, dailyPerformance, valueHoldings } from "./valuation";
 
 const FOLAD = "F";
 const KHODRO = "K";
+const onePercentSellCost = (_insCode: string, value: bigint) => value / 100n;
 
 describe("consolidating accounts", () => {
   it("merges the same instrument held at two brokers into one weighted-average row", () => {
@@ -32,8 +33,7 @@ describe("valuing holdings", () => {
       [KHODRO, 2000n],
     ]);
     // 1% sell cost keeps the arithmetic readable.
-    const sellCost = (_insCode: string, value: bigint) => value / 100n;
-    const result = valueHoldings(state, prices, sellCost);
+    const result = valueHoldings(state, prices, onePercentSellCost);
 
     expect(result.rows[0]).toMatchObject({
       insCode: FOLAD,

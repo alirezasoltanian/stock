@@ -6,7 +6,7 @@ import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { PerformanceChart } from "@/components/portfolio/performance-chart";
 import { ScopeSelect } from "@/components/portfolio/scope-select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -38,7 +38,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
 
   if (accounts.length === 0) {
     return (
-      <Empty className="border border-dashed">
+      <Empty className="border border-dashed" data-dashboard-scope="">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <BriefcaseBusinessIcon />

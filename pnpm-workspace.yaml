@@ -1,3 +1,6 @@
+overrides:
+  '@better-auth/core': 1.7.2
+
 allowBuilds:
   esbuild: true
   sharp: false

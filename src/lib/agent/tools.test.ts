@@ -1,0 +1,63 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { instrument, organization } from "@/db/schema";
+import type { MarketSources } from "@/lib/market/sources";
+import { createAccount, createBroker, createHolder, recordOpeningBalance } from "@/lib/portfolio/service";
+import { createTestDb } from "@/test/db";
+
+import { buildTools } from "./tools";
+
+const FOLAD = "46348559193224090";
+const sources = {
+  tsetmc: {
+    quote: async () => ({ tradeDate: "2026-11-11", closeRial: 5000n, lastRial: 5000n, yesterdayRial: 4900n }),
+    indexHistory: async () => [{ tradeDate: "2026-11-11", value: "8400000" }],
+    history: async () => [],
+  },
+  nobitex: { usdtRial: async () => 2_700_000n },
+} as unknown as MarketSources;
+
+let ctx: Awaited<ReturnType<typeof createTestDb>>;
+const ws = () => ({ db: ctx.db, organizationId: "org", userId: null });
+type Executable = { execute?: (input: never, options: never) => unknown };
+const run = (t: Executable, input: object) =>
+  (t.execute as unknown as (input: object, options: object) => Promise<Record<string, unknown>>)(input, { toolCallId: "t", messages: [] });
+let accountId: string;
+
+beforeAll(async () => {
+  ctx = await createTestDb();
+  await ctx.db.insert(organization).values({ id: "org", name: "o", slug: "o", createdAt: new Date() });
+  await ctx.db.insert(instrument).values({ insCode: FOLAD, symbol: "فولاد", name: "فولاد مبارکه", market: "tse", kind: "stock" });
+  const holder = await createHolder(ws(), "خودم");
+  accountId = (await createAccount(ws(), { holderId: holder.id, brokerId: (await createBroker(ws(), "مفید")).id })).id;
+  await recordOpeningBalance(ws(), { accountId, date: "2026-11-10", cashRial: 1_000_000n, positions: [{ insCode: FOLAD, quantity: 1000n, avgPriceRial: 4000n }] });
+}, 60_000);
+afterAll(() => ctx.close());
+
+describe("assistant tools", () => {
+  it("reports the portfolio from the database, with rial amounts as exact strings", async () => {
+    const tools = buildTools(ws(), sources);
+    const result = await run(tools.portfolio_overview, {});
+    expect(result).toMatchObject({
+      scope: "همه‌ی حساب‌ها",
+      cashRial: "1000000",
+      holdings: [{ symbol: "فولاد", quantity: "1000", avgPriceRial: "4000", closeRial: "5000", weightPercent: 100 }],
+    });
+  });
+
+  it("says when a named portfolio does not exist instead of guessing", async () => {
+    const result = await run(buildTools(ws(), sources).portfolio_overview, { portfolioName: "ناموجود" });
+    expect(result).toMatchObject({ error: expect.stringContaining("ناموجود") });
+  });
+
+  it("will not import a file stored under another workspace", async () => {
+    const result = await run(buildTools(ws(), sources).import_portfolio_file, { accountId, fileKey: "other-org/2026/11/x.xlsx" });
+    expect(result).toEqual({ error: "این فایل متعلق به این فضای کاری نیست." });
+  });
+
+  it("hides the market lookups until the assistant searches for them", () => {
+    const tools = buildTools(ws(), sources);
+    expect(tools.instrument_quote.deferLoading).toBe(true);
+    expect(tools.portfolio_overview.deferLoading).toBeUndefined();
+  });
+});

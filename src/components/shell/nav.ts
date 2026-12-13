@@ -18,7 +18,7 @@ export type NavItem = {
 export const navItems: NavItem[] = [
   { title: "داشبورد", href: "/dashboard", icon: LayoutDashboardIcon },
   { title: "پورتفولیوها", href: "/portfolios", icon: BriefcaseBusinessIcon },
-  { title: "دستیار", href: "/assistant", icon: BotIcon, comingInPhase: 2 },
+  { title: "دستیار", href: "/assistant", icon: BotIcon },
   { title: "پیشنهادها", href: "/proposals", icon: ClipboardCheckIcon },
   { title: "تنظیمات", href: "/settings", icon: SettingsIcon, comingInPhase: 4 },
 ];

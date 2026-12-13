@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 
 import { AuthCard } from "@/components/auth-card";
 import { SignUpForm } from "@/components/sign-up-form";
-import { buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
 import { auth } from "@/lib/auth";
 import { readAuthEnv } from "@/lib/env";
 

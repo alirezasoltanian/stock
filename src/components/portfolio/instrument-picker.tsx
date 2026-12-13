@@ -61,13 +61,14 @@ export function InstrumentPicker({
 
   return (
     <Combobox<Result>
-      items={results}
-      filter={null}
+      items={results.map((item) => ({ value: item, label: labelOf(item) }))}
+      filter={false}
       value={value ? { ...value, market: "" } : null}
       onValueChange={(next) => next && onChange({ insCode: next.insCode, symbol: next.symbol, name: next.name })}
-      inputValue={query}
-      onInputValueChange={setQuery}
-      itemToStringLabel={labelOf}
+      query={query}
+      onQueryChange={(next, details) => { if (!details.composing) setQuery(next); }}
+      itemToLabel={labelOf}
+      itemToValue={(item) => item.insCode}
       isItemEqualToValue={(a, b) => a.insCode === b.insCode}
     >
       <ComboboxInput placeholder="نماد یا نام شرکت…" aria-label="نماد" className={cn("w-full", className)} />
@@ -81,13 +82,13 @@ export function InstrumentPicker({
           <ComboboxEmpty>{error ?? (query.trim().length < 2 ? "دست‌کم دو حرف بنویسید." : "نمادی پیدا نشد.")}</ComboboxEmpty>
         )}
         <ComboboxList>
-          {(item: Result) => (
-            <ComboboxItem key={item.insCode} value={item}>
+          {results.map((item) => (
+            <ComboboxItem key={item.insCode} value={item} label={labelOf(item)}>
               <span className="font-medium">{item.symbol}</span>
               <span className="truncate text-muted-foreground">{item.name}</span>
               <span className="ms-auto text-xs text-muted-foreground">{marketLabel[item.market]}</span>
             </ComboboxItem>
-          )}
+          ))}
         </ComboboxList>
       </ComboboxContent>
     </Combobox>
