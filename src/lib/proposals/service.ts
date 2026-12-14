@@ -3,11 +3,17 @@ import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
 import { entitlement, proposal } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { formatNumberFa } from "@/lib/format";
-import { openingImportPayload, serializePayload, type OpeningImportPayload } from "@/lib/import/payload";
+import {
+  openingImportPayload,
+  serializePayload,
+  tradeImportPayload,
+  type OpeningImportPayload,
+  type TradeImportPayload,
+} from "@/lib/import/payload";
 import { resolveSymbol } from "@/lib/import/resolve";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
-import { recordOpeningBalance, type WorkspaceCtx } from "@/lib/portfolio/service";
+import { recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
 
 const LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -125,13 +131,115 @@ export async function createOpeningImportProposal(
   return row;
 }
 
+export type TradeImportRow = {
+  symbol: string;
+  side: "buy" | "sell";
+  date: string;
+  quantity: bigint;
+  priceRial: bigint;
+  feeRial?: bigint | null;
+  taxRial?: bigint | null;
+  strategyTags?: string[];
+  note?: string;
+};
+
+/** Flags execution prices that look wildly off from the latest close (e.g. toman typed instead of rial). */
+async function priceCheck(sources: MarketSources, insCode: string, priceRial: bigint) {
+  let closeRial: bigint;
+  try {
+    closeRial = (await sources.tsetmc.quote(insCode)).closeRial;
+  } catch {
+    return null;
+  }
+  if (closeRial <= 0n) return null;
+  const ratio = Number(priceRial) / Number(closeRial);
+  if (ratio >= 0.7 && ratio <= 1.35) return null;
+  return `قیمت معامله (${formatNumberFa(priceRial)} ریال) با آخرین قیمت پایانی (${formatNumberFa(closeRial)} ریال) اختلاف زیادی دارد؛ ریال/تومان یا عدد را چک کنید.`;
+}
+
+/** Matches each trade to an instrument and stores the batch as a pending proposal. */
+export async function createTradeImportProposal(
+  ctx: WorkspaceCtx,
+  sources: MarketSources,
+  input: {
+    accountId: string;
+    source: TradeImportPayload["source"];
+    trades: TradeImportRow[];
+    warnings?: string[];
+    fileKey?: string | null;
+    now?: Date;
+  },
+) {
+  if (input.trades.length === 0) throw new Error("هیچ معامله‌ای برای ثبت پیشنهاد وجود ندارد.");
+  const now = input.now ?? new Date();
+  const trades: TradeImportPayload["trades"] = [];
+
+  for (const row of input.trades) {
+    const match = await resolveSymbol(sources, row.symbol);
+    const insCode = match.status === "unresolved" ? null : match.insCode;
+    const checkWarning = insCode ? await priceCheck(sources, insCode, row.priceRial) : null;
+    const status = checkWarning && match.status === "resolved" ? "ambiguous" : match.status;
+    trades.push({
+      symbol: row.symbol,
+      status,
+      insCode,
+      name: match.status === "unresolved" ? "" : match.name,
+      candidates:
+        match.status === "ambiguous"
+          ? match.candidates
+          : status === "ambiguous" && match.status === "resolved"
+            ? [{ insCode: match.insCode, name: match.name }]
+            : [],
+      side: row.side,
+      date: row.date,
+      quantity: row.quantity,
+      priceRial: row.priceRial,
+      feeRial: row.feeRial ?? null,
+      taxRial: row.taxRial ?? null,
+      strategyTags: row.strategyTags ?? [],
+      note: row.note ?? "",
+      checkWarning,
+      excluded: false,
+    });
+  }
+
+  const payload: TradeImportPayload = {
+    accountId: input.accountId,
+    source: input.source,
+    trades,
+    warnings: input.warnings ?? [],
+  };
+  const title =
+    trades.length === 1
+      ? `${trades[0].side === "buy" ? "خرید" : "فروش"} ${formatNumberFa(trades[0].quantity)} ${trades[0].symbol}`
+      : `ثبت ${formatNumberFa(trades.length)} معامله از ${input.source === "screenshot" ? "اسکرین‌شات" : "دستیار"}`;
+
+  const [row] = await ctx.db
+    .insert(proposal)
+    .values({
+      organizationId: ctx.organizationId,
+      kind: "trade_import",
+      title,
+      payload: serializePayload(payload),
+      sourceFileKey: input.fileKey ?? null,
+      createdBy: ctx.userId,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + LIFETIME_MS),
+    })
+    .returning();
+  return row;
+}
+
 export async function getProposal(ctx: WorkspaceCtx, id: string) {
   const [row] = await ctx.db
     .select()
     .from(proposal)
     .where(and(eq(proposal.id, id), eq(proposal.organizationId, ctx.organizationId)));
   if (!row) throw new Error("Proposal not found in this workspace");
-  return { ...row, payload: openingImportPayload.parse(row.payload) };
+  if (row.kind === "trade_import") {
+    return { ...row, kind: "trade_import" as const, payload: tradeImportPayload.parse(row.payload) };
+  }
+  return { ...row, kind: "opening_import" as const, payload: openingImportPayload.parse(row.payload) };
 }
 
 export async function listProposals(ctx: WorkspaceCtx) {
@@ -161,6 +269,7 @@ export async function updateOpeningImport(
 ) {
   const current = await getProposal(ctx, id);
   if (current.status !== "pending") throw new ProposalNotPendingError();
+  if (current.kind !== "opening_import") throw new Error("این پیشنهاد از نوع تراز افتتاحیه نیست.");
   const payload = { ...current.payload, positions: current.payload.positions.map((position) => ({ ...position })) };
   if (patch.date) payload.date = patch.date;
   if (patch.cashRial !== undefined) payload.cashRial = patch.cashRial;
@@ -183,13 +292,122 @@ export async function updateOpeningImport(
   if (!row) throw new ProposalNotPendingError();
 }
 
+/** Edits a pending trade import before approval: symbol, side, date, quantity, price, tags, note, or exclusion. */
+export async function updateTradeImport(
+  ctx: WorkspaceCtx,
+  id: string,
+  patch: {
+    trades: {
+      index: number;
+      insCode?: string;
+      side?: "buy" | "sell";
+      date?: string;
+      quantity?: bigint;
+      priceRial?: bigint;
+      strategyTags?: string[];
+      note?: string;
+      excluded?: boolean;
+    }[];
+  },
+) {
+  const current = await getProposal(ctx, id);
+  if (current.status !== "pending") throw new ProposalNotPendingError();
+  if (current.kind !== "trade_import") throw new Error("این پیشنهاد از نوع ثبت معامله نیست.");
+  const payload = { ...current.payload, trades: current.payload.trades.map((trade) => ({ ...trade })) };
+  for (const change of patch.trades) {
+    const trade = payload.trades[change.index];
+    if (!trade) continue;
+    if (change.excluded !== undefined) trade.excluded = change.excluded;
+    if (change.side) trade.side = change.side;
+    if (change.date) trade.date = change.date;
+    if (change.quantity !== undefined && change.quantity > 0n) trade.quantity = change.quantity;
+    if (change.priceRial !== undefined && change.priceRial > 0n) {
+      trade.priceRial = change.priceRial;
+      trade.checkWarning = null;
+      if (trade.insCode) trade.status = "resolved";
+    }
+    if (change.strategyTags !== undefined) trade.strategyTags = change.strategyTags;
+    if (change.note !== undefined) trade.note = change.note;
+    if (change.insCode) {
+      const candidate = trade.candidates.find((item) => item.insCode === change.insCode);
+      trade.insCode = change.insCode;
+      trade.name = candidate?.name ?? trade.name;
+      trade.status = "resolved";
+      trade.checkWarning = null;
+    }
+  }
+  const [row] = await ctx.db
+    .update(proposal)
+    .set({ payload: serializePayload(payload) })
+    .where(and(eq(proposal.id, id), eq(proposal.organizationId, ctx.organizationId), eq(proposal.status, "pending")))
+    .returning({ id: proposal.id });
+  if (!row) throw new ProposalNotPendingError();
+}
+
 /**
- * Applies an approved import. The status change and every ledger write happen in one
+ * Applies an approved proposal. The status change and every ledger write happen in one
  * transaction, so a proposal is applied at most once and a failure leaves no partial data.
  */
 export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources, id: string, now = new Date()) {
   const current = await getProposal(ctx, id);
   if (current.status !== "pending" || current.expiresAt <= now) throw new ProposalNotPendingError();
+
+  if (current.kind === "trade_import") {
+    const { payload } = current;
+    const included = payload.trades.filter((trade) => !trade.excluded);
+    if (included.length === 0) throw new Error("هیچ معامله‌ای برای ثبت انتخاب نشده است.");
+    const unresolved = included.filter((trade) => !trade.insCode);
+    if (unresolved.length > 0) {
+      throw new Error(`نماد این معامله‌ها مشخص نیست؛ انتخابشان کنید یا کنار بگذارید: ${unresolved.map((t) => t.symbol).join("، ")}`);
+    }
+    for (const trade of included) await ensureInstrument(ctx.db, sources, trade.insCode!, now);
+
+    try {
+      await ctx.db.transaction(async (tx) => {
+        const [claimed] = await tx
+          .update(proposal)
+          .set({ status: "applied", decidedBy: ctx.userId, decidedAt: now })
+          .where(
+            and(
+              eq(proposal.id, id),
+              eq(proposal.organizationId, ctx.organizationId),
+              eq(proposal.status, "pending"),
+              gt(proposal.expiresAt, now),
+            ),
+          )
+          .returning({ id: proposal.id });
+        if (!claimed) throw new ProposalNotPendingError();
+
+        const txCtx = { ...ctx, db: tx as unknown as Db };
+        const source = payload.source === "screenshot" ? "screenshot" : "proposal";
+        for (const trade of included) {
+          await recordTrade(txCtx, {
+            accountId: payload.accountId,
+            side: trade.side,
+            insCode: trade.insCode!,
+            date: trade.date,
+            quantity: trade.quantity,
+            priceRial: trade.priceRial,
+            feeRial: trade.feeRial ?? undefined,
+            taxRial: trade.taxRial ?? undefined,
+            strategyTags: trade.strategyTags,
+            note: trade.note || current.title,
+            source,
+          });
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof ProposalNotPendingError)) {
+        await ctx.db
+          .update(proposal)
+          .set({ status: "failed", decidedBy: ctx.userId, decidedAt: now, error: (error as Error).message })
+          .where(and(eq(proposal.id, id), eq(proposal.status, "pending")));
+      }
+      throw error;
+    }
+    return;
+  }
+
   const { payload } = current;
 
   const included = payload.positions.filter((position) => !position.excluded);

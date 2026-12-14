@@ -6,7 +6,7 @@ import { z } from "zod";
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { tehranDate } from "@/lib/dates";
 import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
-import { readScreenshot, screenshotToImport } from "@/lib/import/screenshot";
+import { readScreenshot, screenshotToImport, screenshotToTrades } from "@/lib/import/screenshot";
 import { liveSources } from "@/lib/market/sources";
 import { LedgerRejectedError, listAccounts } from "@/lib/portfolio/service";
 import { formInteger, formJalaliDate } from "@/lib/portfolio/input";
@@ -15,8 +15,10 @@ import {
   ProposalNotPendingError,
   approveProposal,
   createOpeningImportProposal,
+  createTradeImportProposal,
   rejectProposal,
   updateOpeningImport,
+  updateTradeImport,
 } from "@/lib/proposals/service";
 import { fileStorage } from "@/lib/storage";
 
@@ -57,13 +59,14 @@ export async function startImportAction(formData: FormData): Promise<ImportResul
       body: bytes,
     });
 
+    const today = tehranDate();
     let created;
     if (isExcel) {
       const parsed = await parseMofidPortfolio(bytes);
       created = await createOpeningImportProposal(ctx, liveSources, {
         accountId,
         source: "mofid_excel",
-        date: tehranDate(),
+        date: today,
         cashRial: null,
         rows: parsed.rows,
         expectedTotalValueRial: parsed.totalValueRial,
@@ -71,17 +74,30 @@ export async function startImportAction(formData: FormData): Promise<ImportResul
         fileKey: stored.key,
       });
     } else {
-      const reading = screenshotToImport(await readScreenshot(bytes, file.type));
-      if (reading.rows.length === 0) return { ok: false, error: reading.warnings[0] ?? "از این تصویر ردیفی خوانده نشد." };
-      created = await createOpeningImportProposal(ctx, liveSources, {
-        accountId,
-        source: "screenshot",
-        date: tehranDate(),
-        cashRial: reading.cashRial,
-        rows: reading.rows,
-        warnings: reading.warnings,
-        fileKey: stored.key,
-      });
+      const extracted = await readScreenshot(bytes, file.type);
+      if (extracted.pageKind === "trades" || extracted.pageKind === "orders") {
+        const parsed = screenshotToTrades(extracted, today);
+        if (parsed.trades.length === 0) return { ok: false, error: parsed.warnings[0] ?? "از این تصویر معامله‌ای خوانده نشد." };
+        created = await createTradeImportProposal(ctx, liveSources, {
+          accountId,
+          source: "screenshot",
+          trades: parsed.trades,
+          warnings: parsed.warnings,
+          fileKey: stored.key,
+        });
+      } else {
+        const reading = screenshotToImport(extracted);
+        if (reading.rows.length === 0) return { ok: false, error: reading.warnings[0] ?? "از این تصویر ردیفی خوانده نشد." };
+        created = await createOpeningImportProposal(ctx, liveSources, {
+          accountId,
+          source: "screenshot",
+          date: today,
+          cashRial: reading.cashRial,
+          rows: reading.rows,
+          warnings: reading.warnings,
+          fileKey: stored.key,
+        });
+      }
     }
     revalidatePath("/proposals");
     return { ok: true, proposalId: created.id };
@@ -103,6 +119,53 @@ export async function editImportAction(input: z.input<typeof editSchema>): Promi
     const data = editSchema.parse(input);
     const cash = data.cashRial === undefined ? undefined : data.cashRial.trim() === "" ? null : formInteger().parse(data.cashRial);
     await updateOpeningImport(ctx, data.proposalId, { date: data.date, cashRial: cash, positions: data.positions });
+    revalidatePath(`/proposals/${data.proposalId}`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+const editTradeSchema = z.object({
+  proposalId: z.uuid(),
+  trades: z.array(
+    z.object({
+      index: z.number().int().min(0),
+      insCode: z.string().regex(/^\d+$/).optional(),
+      side: z.enum(["buy", "sell"]).optional(),
+      date: formJalaliDate().optional(),
+      quantity: z.string().optional(),
+      priceRial: z.string().optional(),
+      strategyTags: z.string().optional(),
+      note: z.string().optional(),
+      excluded: z.boolean().optional(),
+    }),
+  ),
+});
+
+export async function editTradeImportAction(input: z.input<typeof editTradeSchema>): Promise<ActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ proposal: ["approve"] });
+    const data = editTradeSchema.parse(input);
+    await updateTradeImport(ctx, data.proposalId, {
+      trades: data.trades.map((trade) => ({
+        index: trade.index,
+        insCode: trade.insCode,
+        side: trade.side,
+        date: trade.date,
+        quantity: trade.quantity === undefined ? undefined : formInteger().parse(trade.quantity),
+        priceRial: trade.priceRial === undefined ? undefined : formInteger().parse(trade.priceRial),
+        strategyTags:
+          trade.strategyTags === undefined
+            ? undefined
+            : trade.strategyTags
+                .split(/[،,]/)
+                .map((tag) => tag.trim())
+                .filter(Boolean),
+        note: trade.note,
+        excluded: trade.excluded,
+      })),
+    });
     revalidatePath(`/proposals/${data.proposalId}`);
     return { ok: true };
   } catch (error) {

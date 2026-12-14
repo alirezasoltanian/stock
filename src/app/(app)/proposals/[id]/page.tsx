@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { AlertTriangleIcon, GiftIcon } from "lucide-react";
 
 import { ProposalReview } from "@/components/import/proposal-review";
+import { TradeProposalReview } from "@/components/import/trade-proposal-review";
 import { proposalStatusLabels as statusLabels } from "@/components/import/status";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -23,15 +24,12 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
   const item = await getProposal(ctx, id).catch(() => null);
   if (!item) notFound();
 
-  const { payload } = item;
-  const account = (await listAccounts(ctx)).find((row) => row.id === payload.accountId);
+  const account = (await listAccounts(ctx)).find((row) => row.id === item.payload.accountId);
   const expired = item.status === "pending" && item.expiresAt <= new Date();
   const status = expired ? "expired" : item.status;
   const editable = status === "pending" && roleCan(workspace.role, { proposal: ["approve"] });
-  const included = payload.positions.filter((position) => !position.excluded);
-  const totalCost = included.reduce((sum, position) => sum + position.costRial, 0n);
 
-  return (
+  const header = (
     <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -55,19 +53,88 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
           <AlertDescription>{item.error}</AlertDescription>
         </Alert>
       )}
-      {payload.warnings.length > 0 && (
+      {item.payload.warnings.length > 0 && (
         <Alert>
           <AlertTriangleIcon />
           <AlertTitle>قبل از تأیید بخوانید</AlertTitle>
           <AlertDescription>
             <ul className="list-disc ps-4">
-              {payload.warnings.map((warning) => (
+              {item.payload.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
             </ul>
           </AlertDescription>
         </Alert>
       )}
+    </>
+  );
+
+  if (item.kind === "trade_import") {
+    const included = item.payload.trades.filter((trade) => !trade.excluded);
+    const buyValue = included.filter((trade) => trade.side === "buy").reduce((sum, trade) => sum + trade.quantity * trade.priceRial, 0n);
+    const sellValue = included.filter((trade) => trade.side === "sell").reduce((sum, trade) => sum + trade.quantity * trade.priceRial, 0n);
+
+    return (
+      <>
+        {header}
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardDescription>معامله برای ثبت</CardDescription>
+              <CardTitle className="tabular-nums">{formatNumberFa(included.length)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardDescription>ارزش کل خرید</CardDescription>
+              <CardTitle className="tabular-nums">{formatToman(buyValue)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardDescription>ارزش کل فروش</CardDescription>
+              <CardTitle className="tabular-nums">{formatToman(sellValue)}</CardTitle>
+            </CardHeader>
+          </Card>
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>معامله‌ها</CardTitle>
+            <CardDescription>کارمزد و مالیات در لحظهٔ ثبت از جدول کارمزد محاسبه می‌شود مگر اینکه در تصویر کارگزاری خوانده شده باشد.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <TradeProposalReview
+              proposalId={item.id}
+              editable={editable}
+              trades={item.payload.trades.map((trade) => ({
+                symbol: trade.symbol,
+                status: trade.status,
+                insCode: trade.insCode,
+                name: trade.name,
+                candidates: trade.candidates,
+                side: trade.side,
+                date: isoToJalali(trade.date),
+                quantity: trade.quantity.toString(),
+                priceRial: trade.priceRial.toString(),
+                strategyTags: trade.strategyTags.join("، "),
+                checkWarning: trade.checkWarning,
+                excluded: trade.excluded,
+              }))}
+            />
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
+
+  const { payload } = item;
+  const included = payload.positions.filter((position) => !position.excluded);
+  const totalCost = included.reduce((sum, position) => sum + position.costRial, 0n);
+
+  return (
+    <>
+      {header}
 
       <div className="grid gap-4 sm:grid-cols-3">
         <Card>

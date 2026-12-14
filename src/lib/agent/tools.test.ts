@@ -10,6 +10,8 @@ import { buildTools } from "./tools";
 const FOLAD = "46348559193224090";
 const sources = {
   tsetmc: {
+    search: async (query: string) =>
+      query === "فولاد" ? [{ insCode: FOLAD, symbol: "فولاد", name: "فولاد مبارکه", market: "tse" }] : [],
     quote: async () => ({ tradeDate: "2026-11-11", closeRial: 5000n, lastRial: 5000n, yesterdayRial: 4900n }),
     indexHistory: async () => [{ tradeDate: "2026-11-11", value: "8400000" }],
     history: async () => [],
@@ -59,5 +61,30 @@ describe("assistant tools", () => {
     const tools = buildTools(ws(), sources);
     expect(tools.instrument_quote.deferLoading).toBe(true);
     expect(tools.portfolio_overview.deferLoading).toBeUndefined();
+  });
+
+  it("creates a pending trade proposal without touching the ledger", async () => {
+    const tools = buildTools(ws(), sources);
+    const created = await run(tools.propose_trades, {
+      accountId,
+      trades: [{ symbol: "فولاد", side: "buy", quantity: 500, priceRial: 5100, date: "2026-11-12" }],
+    });
+    expect(created).toMatchObject({
+      proposalId: expect.any(String),
+      link: expect.stringMatching(/^\/proposals\//),
+    });
+    const list = await run(tools.list_proposals, {});
+    expect(list.proposals).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: "pending", link: created.link })]),
+    );
+  });
+
+  it("rejects propose_trades for an unknown account", async () => {
+    const tools = buildTools(ws(), sources);
+    const result = await run(tools.propose_trades, {
+      accountId: "00000000-0000-0000-0000-000000000000",
+      trades: [{ symbol: "فولاد", side: "buy", quantity: 100, priceRial: 5000 }],
+    });
+    expect(result).toEqual({ error: "این حساب پیدا نشد." });
   });
 });

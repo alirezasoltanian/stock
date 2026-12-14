@@ -44,7 +44,36 @@ export const openingImportPayload = z.object({
 
 export type OpeningImportPayload = z.output<typeof openingImportPayload>;
 
+export const tradeImportItem = z.object({
+  symbol: z.string(),
+  status: z.enum(["resolved", "ambiguous", "unresolved"]),
+  insCode: z.string().nullable(),
+  name: z.string().default(""),
+  candidates: z.array(z.object({ insCode: z.string(), name: z.string() })).default([]),
+  side: z.enum(["buy", "sell"]),
+  date: isoDate,
+  quantity: big,
+  priceRial: big,
+  /** Null means compute from the dated fee schedule on approval. */
+  feeRial: big.nullable().default(null),
+  taxRial: big.nullable().default(null),
+  strategyTags: z.array(z.string()).default([]),
+  note: z.string().default(""),
+  /** Set when execution price is far from the latest market close (e.g. toman vs rial). */
+  checkWarning: z.string().nullable().default(null),
+  excluded: z.boolean().default(false),
+});
+
+export const tradeImportPayload = z.object({
+  accountId: z.uuid(),
+  source: z.enum(["screenshot", "agent"]),
+  trades: z.array(tradeImportItem),
+  warnings: z.array(z.string()).default([]),
+});
+
+export type TradeImportPayload = z.output<typeof tradeImportPayload>;
+
 /** JSON-safe copy for the jsonb column. */
-export function serializePayload(payload: OpeningImportPayload) {
+export function serializePayload(payload: OpeningImportPayload | TradeImportPayload) {
   return JSON.parse(JSON.stringify(payload, (_key, value) => (typeof value === "bigint" ? value.toString() : value)));
 }

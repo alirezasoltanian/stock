@@ -12,13 +12,13 @@ import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
 import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
 import { resolveSymbol } from "@/lib/import/resolve";
-import { readScreenshot, screenshotToImport } from "@/lib/import/screenshot";
+import { readScreenshot, screenshotToImport, screenshotToTrades } from "@/lib/import/screenshot";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { feeSchedule, listAccounts, listPortfolios, type WorkspaceCtx } from "@/lib/portfolio/service";
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
-import { createOpeningImportProposal, listProposals } from "@/lib/proposals/service";
+import { createOpeningImportProposal, createTradeImportProposal, listProposals } from "@/lib/proposals/service";
 import { fileStorage } from "@/lib/storage";
 
 const str = (value: bigint | null | undefined) => (value === null || value === undefined ? null : value.toString());
@@ -109,7 +109,7 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
 
     import_portfolio_file: tool({
       description:
-        "Reads an attached Mofid Excel portfolio export or a broker portfolio screenshot and creates an opening-balance PROPOSAL for one account. Nothing is recorded until the member approves it on the proposal page. Requires the account to have no opening balance yet.",
+        "Reads an attached Mofid Excel portfolio export or a broker screenshot (either a portfolio holdings page for opening balance, or an executed trades/orders screenshot for daily trades) and creates a PROPOSAL for one account. Nothing is recorded until the member approves it on the proposal page.",
       inputSchema: z.object({
         accountId: z.string().describe("Account id from list_accounts"),
         fileKey: z.string().describe("The storage key shown in the attachment note of the member's message"),
@@ -118,14 +118,16 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
         if (!fileKey.startsWith(`${ctx.organizationId}/`)) return { error: "این فایل متعلق به این فضای کاری نیست." };
         if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
         const bytes = await fileStorage().read(fileKey);
-        const isExcel = fileKey.toLowerCase().endsWith(".xlsx");
+        const lower = fileKey.toLowerCase();
+        const isExcel = lower.endsWith(".xlsx");
+        const today = tehranDate();
         let created;
         if (isExcel) {
           const parsed = await parseMofidPortfolio(bytes);
           created = await createOpeningImportProposal(ctx, sources, {
             accountId,
             source: "mofid_excel",
-            date: tehranDate(),
+            date: today,
             cashRial: null,
             rows: parsed.rows,
             expectedTotalValueRial: parsed.totalValueRial,
@@ -133,19 +135,72 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
             fileKey,
           });
         } else {
-          const mediaType = fileKey.toLowerCase().endsWith(".jpg") || fileKey.toLowerCase().endsWith(".jpeg") ? "image/jpeg" : "image/png";
-          const reading = screenshotToImport(await readScreenshot(bytes, mediaType));
-          if (reading.rows.length === 0) return { error: reading.warnings[0] ?? "از این تصویر ردیفی خوانده نشد." };
-          created = await createOpeningImportProposal(ctx, sources, {
-            accountId,
-            source: "screenshot",
-            date: tehranDate(),
-            cashRial: reading.cashRial,
-            rows: reading.rows,
-            warnings: reading.warnings,
-            fileKey,
-          });
+          const mediaType =
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg" : lower.endsWith(".webp") ? "image/webp" : "image/png";
+          const extracted = await readScreenshot(bytes, mediaType);
+          if (extracted.pageKind === "trades" || extracted.pageKind === "orders") {
+            const parsed = screenshotToTrades(extracted, today);
+            if (parsed.trades.length === 0) return { error: parsed.warnings[0] ?? "از این تصویر معامله‌ای خوانده نشد." };
+            created = await createTradeImportProposal(ctx, sources, {
+              accountId,
+              source: "screenshot",
+              trades: parsed.trades,
+              warnings: parsed.warnings,
+              fileKey,
+            });
+          } else {
+            const reading = screenshotToImport(extracted);
+            if (reading.rows.length === 0) return { error: reading.warnings[0] ?? "از این تصویر ردیفی خوانده نشد." };
+            created = await createOpeningImportProposal(ctx, sources, {
+              accountId,
+              source: "screenshot",
+              date: today,
+              cashRial: reading.cashRial,
+              rows: reading.rows,
+              warnings: reading.warnings,
+              fileKey,
+            });
+          }
         }
+        return { proposalId: created.id, title: created.title, link: `/proposals/${created.id}`, note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود." };
+      },
+    }),
+
+    propose_trades: tool({
+      description:
+        "Creates a PROPOSAL to record one or more buy/sell trades in an account when the member reports trades in chat or voice. Nothing is written to the ledger until the member approves it on the proposal page.",
+      inputSchema: z.object({
+        accountId: z.string().describe("Account id from list_accounts"),
+        trades: z
+          .array(
+            z.object({
+              symbol: z.string().describe("Persian ticker, e.g. فولاد"),
+              side: z.enum(["buy", "sell"]),
+              quantity: z.number().int().positive(),
+              priceRial: z.number().int().positive().describe("Execution price per share in rial (not toman)"),
+              date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("ISO trade date YYYY-MM-DD; omit for today in Tehran"),
+              strategyTags: z.array(z.string()).optional(),
+              note: z.string().optional(),
+            }),
+          )
+          .min(1),
+      }),
+      execute: async ({ accountId, trades }) => {
+        if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
+        const today = tehranDate();
+        const created = await createTradeImportProposal(ctx, sources, {
+          accountId,
+          source: "agent",
+          trades: trades.map((trade) => ({
+            symbol: trade.symbol,
+            side: trade.side,
+            date: trade.date ?? today,
+            quantity: BigInt(trade.quantity),
+            priceRial: BigInt(trade.priceRial),
+            strategyTags: trade.strategyTags ?? [],
+            note: trade.note ?? "",
+          })),
+        });
         return { proposalId: created.id, title: created.title, link: `/proposals/${created.id}`, note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود." };
       },
     }),

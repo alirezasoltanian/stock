@@ -6,7 +6,7 @@ import { GiftIcon } from "lucide-react";
 
 import { EntitlementsTable } from "@/components/import/entitlements-card";
 import { entitlementViews } from "@/components/import/entitlement-views";
-import { ImportCard } from "@/components/import/import-card";
+import { ImportCard, TradeScreenshotDialog } from "@/components/import/import-card";
 import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { CashDialog, OpeningBalanceForm, ReverseEntryButton, TradeDialog } from "@/components/portfolio/ledger-forms";
 import { Badge } from "@/components/ui/badge";
@@ -69,7 +69,8 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
           {account.label && <p className="text-sm text-muted-foreground">{account.label}</p>}
         </div>
         {canWrite && hasOpening && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <TradeScreenshotDialog accountId={id} />
             <CashDialog accountId={id} today={today} />
             <TradeDialog accountId={id} today={today} />
           </div>

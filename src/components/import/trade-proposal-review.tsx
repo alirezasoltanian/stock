@@ -1,0 +1,236 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { AlertTriangleIcon, CheckIcon, XIcon } from "lucide-react";
+import { toast } from "@/components/ui/toast";
+
+import { decideProposalAction, editTradeImportAction, type ActionResult } from "@/app/(app)/import-actions";
+import { OptionSelect } from "@/components/option-select";
+import { InstrumentPicker } from "@/components/portfolio/instrument-picker";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatNumberFa } from "@/lib/format";
+
+export type ReviewTrade = {
+  symbol: string;
+  status: "resolved" | "ambiguous" | "unresolved";
+  insCode: string | null;
+  name: string;
+  candidates: { insCode: string; name: string }[];
+  side: "buy" | "sell";
+  date: string;
+  quantity: string;
+  priceRial: string;
+  strategyTags: string;
+  checkWarning: string | null;
+  excluded: boolean;
+};
+
+const statusBadge = {
+  resolved: <Badge variant="secondary">پیدا شد</Badge>,
+  ambiguous: <Badge variant="outline">تأیید کنید</Badge>,
+  unresolved: <Badge variant="destructive">نامشخص</Badge>,
+};
+
+const sideOptions = [
+  { value: "buy", label: "خرید" },
+  { value: "sell", label: "فروش" },
+];
+
+function TradeRow({
+  trade,
+  index,
+  editable,
+  pending,
+  onEdit,
+}: {
+  trade: ReviewTrade;
+  index: number;
+  editable: boolean;
+  pending: boolean;
+  onEdit: (change: Parameters<typeof editTradeImportAction>[0]["trades"][number]) => void;
+}) {
+  const [dateText, setDateText] = useState(trade.date);
+  const [qtyText, setQtyText] = useState(trade.quantity);
+  const [priceText, setPriceText] = useState(trade.priceRial);
+  const [tagsText, setTagsText] = useState(trade.strategyTags);
+
+  return (
+    <TableRow className={trade.excluded ? "opacity-50" : undefined}>
+      <TableCell>
+        <Checkbox
+          aria-label={`ثبت ${trade.symbol}`}
+          checked={!trade.excluded}
+          disabled={!editable || pending}
+          onCheckedChange={(checked) => onEdit({ index, excluded: checked !== true })}
+        />
+      </TableCell>
+      <TableCell className="min-w-28">
+        {editable ? (
+          <OptionSelect
+            aria-label={`سمت معامله ${trade.symbol}`}
+            value={trade.side}
+            onValueChange={(side) => (side === "buy" || side === "sell") && onEdit({ index, side })}
+            options={sideOptions}
+          />
+        ) : (
+          <Badge variant={trade.side === "buy" ? "secondary" : "outline"}>{trade.side === "buy" ? "خرید" : "فروش"}</Badge>
+        )}
+      </TableCell>
+      <TableCell className="min-w-52">
+        <div className="flex items-center gap-2">
+          <span className="font-medium">{trade.symbol}</span>
+          {statusBadge[trade.status]}
+          {trade.status === "resolved" && trade.name && <span className="text-xs text-muted-foreground">{trade.name}</span>}
+        </div>
+        {trade.checkWarning && (
+          <p className="mt-1 flex items-start gap-1 text-xs text-amber-700 dark:text-amber-400">
+            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+            {trade.checkWarning}
+          </p>
+        )}
+        {editable && trade.status === "ambiguous" && (
+          <div className="mt-2 flex items-center gap-2">
+            <OptionSelect
+              aria-label={`نماد ${trade.symbol}`}
+              value={trade.insCode ?? ""}
+              onValueChange={(insCode) => onEdit({ index, insCode })}
+              options={trade.candidates.map((candidate) => ({ value: candidate.insCode, label: candidate.name }))}
+            />
+            <Button size="sm" variant="outline" disabled={pending || !trade.insCode} onClick={() => onEdit({ index, insCode: trade.insCode! })}>
+              <CheckIcon /> درست است
+            </Button>
+          </div>
+        )}
+        {editable && trade.status === "unresolved" && (
+          <div className="mt-2">
+            <InstrumentPicker value={null} onChange={(picked) => onEdit({ index, insCode: picked.insCode })} />
+          </div>
+        )}
+      </TableCell>
+      <TableCell className="min-w-32">
+        <Input
+          aria-label={`تاریخ معامله ${trade.symbol}`}
+          value={dateText}
+          disabled={!editable || pending}
+          dir="ltr"
+          className="text-left tabular-nums"
+          onChange={(event) => setDateText(event.target.value)}
+          onBlur={() => dateText !== trade.date && onEdit({ index, date: dateText })}
+        />
+      </TableCell>
+      <TableCell className="min-w-28">
+        <Input
+          aria-label={`تعداد ${trade.symbol}`}
+          value={qtyText}
+          disabled={!editable || pending}
+          inputMode="numeric"
+          dir="ltr"
+          className="text-left tabular-nums"
+          onChange={(event) => setQtyText(event.target.value)}
+          onBlur={() => qtyText !== trade.quantity && onEdit({ index, quantity: qtyText })}
+        />
+      </TableCell>
+      <TableCell className="min-w-32">
+        <Input
+          aria-label={`قیمت ریالی ${trade.symbol}`}
+          value={priceText}
+          disabled={!editable || pending}
+          inputMode="numeric"
+          dir="ltr"
+          className="text-left tabular-nums"
+          onChange={(event) => setPriceText(event.target.value)}
+          onBlur={() => priceText !== trade.priceRial && onEdit({ index, priceRial: priceText })}
+        />
+      </TableCell>
+      <TableCell className="min-w-32">
+        <Input
+          aria-label={`تگ استراتژی ${trade.symbol}`}
+          value={tagsText}
+          disabled={!editable || pending}
+          placeholder="اختیاری"
+          onChange={(event) => setTagsText(event.target.value)}
+          onBlur={() => tagsText !== trade.strategyTags && onEdit({ index, strategyTags: tagsText })}
+        />
+      </TableCell>
+    </TableRow>
+  );
+}
+
+export function TradeProposalReview({
+  proposalId,
+  editable,
+  trades,
+}: {
+  proposalId: string;
+  editable: boolean;
+  trades: ReviewTrade[];
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+
+  const run = (action: () => Promise<ActionResult>, success?: string) =>
+    startTransition(async () => {
+      const result = await action();
+      if (!result.ok) return void toast.error(result.error);
+      if (success) toast.success(success);
+      router.refresh();
+    });
+
+  const included = trades.filter((trade) => !trade.excluded);
+  const blocking = included.filter((trade) => trade.status !== "resolved");
+
+  return (
+    <div className="grid gap-6">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-10">ثبت</TableHead>
+            <TableHead>سمت</TableHead>
+            <TableHead>نماد</TableHead>
+            <TableHead>تاریخ</TableHead>
+            <TableHead className="text-end">تعداد</TableHead>
+            <TableHead className="text-end">قیمت (ریال)</TableHead>
+            <TableHead>تگ استراتژی</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {trades.map((trade, index) => (
+            <TradeRow
+              key={`${trade.symbol}-${trade.date}-${trade.side}-${index}`}
+              trade={trade}
+              index={index}
+              editable={editable}
+              pending={pending}
+              onEdit={(change) => run(() => editTradeImportAction({ proposalId, trades: [change] }))}
+            />
+          ))}
+        </TableBody>
+      </Table>
+
+      {editable && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            disabled={pending || included.length === 0 || blocking.length > 0}
+            onClick={() => run(() => decideProposalAction({ proposalId, decision: "approve" }), "معامله‌ها در دفتر کل ثبت شدند.")}
+          >
+            <CheckIcon /> تأیید و ثبت معامله‌ها
+          </Button>
+          <Button variant="outline" disabled={pending} onClick={() => run(() => decideProposalAction({ proposalId, decision: "reject" }), "پیشنهاد رد شد.")}>
+            <XIcon /> رد
+          </Button>
+          {blocking.length > 0 && (
+            <span className="flex items-center gap-1 text-sm text-amber-700 dark:text-amber-400">
+              <AlertTriangleIcon className="size-4" />
+              {formatNumberFa(blocking.length)} ردیف هنوز نیاز به تأیید نماد یا قیمت دارد؛ تأییدش کنید یا تیکش را بردارید.
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

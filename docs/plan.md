@@ -86,10 +86,11 @@
 - مهاجرت کامل کامپوننت‌های تعاملی رابط کاربری به UI SDK (`@ui-sdk/react` و `@ui-sdk/core`) با استایل `base-nova` و حذف `@base-ui/react`، `cmdk` و `sonner`
 - جدول‌های `conversation` و `chat_message` (با `origin_channel` آماده برای فاز بله)
 - صفحه‌ی `/assistant`، ویجت شناور دستیار، ویرایش/تلاش دوبارهٔ آخرین پیام، پیوست فایل با لینک امضاشده و ورودی صوتی (`/api/chat/transcribe`)
-- ابزارهای دستیار (`portfolio_overview`، `list_accounts`، `list_proposals`، `import_portfolio_file`، `instrument_quote`، `instrument_history`، `index_history`، `fee_estimate`، `tool_search`) و اکشن ناوبری داخل برنامه (`change_app_view` روی `@ui-sdk/react/agent` و WebMCP)
+- ابزارهای دستیار (`portfolio_overview`، `list_accounts`، `list_proposals`، `import_portfolio_file`، `propose_trades`، `instrument_quote`، `instrument_history`، `index_history`، `fee_estimate`، `tool_search`) و اکشن ناوبری داخل برنامه (`change_app_view` روی `@ui-sdk/react/agent` و WebMCP)
+- ثبت معامله‌ی روزانه (خرید/فروش) با پیشنهاد (`trade_import`): استخراج از اسکرین‌شات کارگزاری یا از چت/صدا، هشدار اختلاف قیمت (ریال/تومان)، صفحه‌ی بازبینی و ویرایش، و ثبت اتمیک در دفتر کل پس از تأیید
 
 مانده:
 - اتصال کانتینر `iran-bourse-mcp` (کدال و رویدادهای شرکتی)
-- ثبت معامله‌ی روزانه با اسکرین‌شات، ژورنال تصمیم، حافظه و قواعد شخصی
+- ژورنال تصمیم، حافظه و قواعد شخصی
 - کارمزد فروش صندوق‌های اهرمی (اختلاف ۰٫۰۱٪ با مفید)
 - مدل TLA+ چرخه‌ی پیشنهاد (statechart) وقتی بله کانال دوم تأیید شود

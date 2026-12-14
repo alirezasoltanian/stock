@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { instrument, organization, proposal, user } from "@/db/schema";
 import { replay } from "@/lib/ledger/engine";
 import type { MarketSources } from "@/lib/market/sources";
-import { createAccount, createBroker, createHolder, loadEvents } from "@/lib/portfolio/service";
+import { LedgerRejectedError, createAccount, createBroker, createHolder, loadEvents } from "@/lib/portfolio/service";
 import { createTestDb } from "@/test/db";
 
 import { creditEntitlement, dismissEntitlement, listEntitlements } from "./entitlements";
@@ -12,10 +12,12 @@ import {
   ProposalNotPendingError,
   approveProposal,
   createOpeningImportProposal,
+  createTradeImportProposal,
   expireProposals,
   getProposal,
   rejectProposal,
   updateOpeningImport,
+  updateTradeImport,
 } from "./service";
 
 const SHABANDAR = "1111";
@@ -84,8 +86,10 @@ const newProposal = (account = accountId, now = new Date()) =>
 describe("building an import proposal", () => {
   it("matches symbols to instruments and lists what still needs a decision", async () => {
     const { id } = await newProposal();
-    const { payload, status } = await getProposal(ws(), id);
-    expect(status).toBe("pending");
+    const item = await getProposal(ws(), id);
+    expect(item.status).toBe("pending");
+    if (item.kind !== "opening_import") throw new Error("expected opening_import");
+    const { payload } = item;
     expect(payload.positions.map((p) => [p.symbol, p.status, p.insCode])).toEqual([
       ["شبندر", "resolved", SHABANDAR],
       ["تاصیکو", "resolved", TAPICO],
@@ -120,7 +124,9 @@ describe("checking a row against the value the broker showed", () => {
         { ...rows[0], valueRial: 50_000_000n },
       ],
     });
-    const { payload } = await getProposal(ws(), id);
+    const item = await getProposal(ws(), id);
+    if (item.kind !== "opening_import") throw new Error("expected opening_import");
+    const { payload } = item;
     expect(payload.positions[0]).toMatchObject({ status: "resolved", checkWarning: null });
     expect(payload.positions[1].status).toBe("ambiguous");
     expect(payload.positions[1].checkWarning).toMatch(/ارزش/);
@@ -138,7 +144,9 @@ describe("checking a row against the value the broker showed", () => {
         { ...rows[0], symbol: "شبندز", valueRial: null as unknown as bigint },
       ],
     });
-    const { payload } = await getProposal(ws(), id);
+    const item = await getProposal(ws(), id);
+    if (item.kind !== "opening_import") throw new Error("expected opening_import");
+    const { payload } = item;
     expect(payload.positions[0]).toMatchObject({ status: "resolved", insCode: SHABANDAR });
     // Without a broker value there is nothing to confirm it, so it stays a suggestion.
     expect(payload.positions[1]).toMatchObject({ status: "ambiguous", insCode: SHABANDAR });
@@ -227,5 +235,72 @@ describe("pending entitlements", () => {
     await dismissEntitlement(ws(), first.id);
     expect(await loadEvents(ws(), [other])).toHaveLength(before.length);
     expect((await listEntitlements(ws(), [other])).find((e) => e.id === first.id)?.status).toBe("dismissed");
+  });
+});
+
+describe("trade import proposals", () => {
+  it("resolves symbols and warns when a trade price is far from the latest close (e.g. toman vs rial)", async () => {
+    const { id } = await createTradeImportProposal(ws(), sources, {
+      accountId,
+      source: "screenshot",
+      trades: [
+        // SHABANDAR close is 12,000 rial -> 12,200 is normal, 1,200 looks like toman.
+        { symbol: "شبندر", side: "buy", date: "2026-11-15", quantity: 200n, priceRial: 12_200n },
+        { symbol: "شبندر", side: "sell", date: "2026-11-15", quantity: 100n, priceRial: 1_200n },
+        { symbol: "ناشناس", side: "buy", date: "2026-11-15", quantity: 50n, priceRial: 5_000n },
+      ],
+    });
+    const item = await getProposal(ws(), id);
+    expect(item.kind).toBe("trade_import");
+    if (item.kind !== "trade_import") throw new Error("expected trade_import");
+    expect(item.payload.trades[0]).toMatchObject({ status: "resolved", insCode: SHABANDAR, checkWarning: null });
+    expect(item.payload.trades[1].status).toBe("ambiguous");
+    expect(item.payload.trades[1].checkWarning).toMatch(/ریال|پایانی/);
+    expect(item.payload.trades[2]).toMatchObject({ status: "unresolved", insCode: null });
+  });
+
+  it("edits a pending trade proposal and records included trades atomically on approval, once", async () => {
+    const before = replay((await loadEvents(ws(), [accountId])).map((entry) => entry.event));
+    const beforeShabandar = before.positions.get(SHABANDAR)!.quantity;
+
+    const { id } = await createTradeImportProposal(ws(), sources, {
+      accountId,
+      source: "screenshot",
+      trades: [
+        { symbol: "شبندر", side: "buy", date: "2026-11-22", quantity: 200n, priceRial: 12_000n, feeRial: 9_000n },
+        { symbol: "شبندر", side: "sell", date: "2026-11-23", quantity: 50n, priceRial: 12_500n, feeRial: 2_300n, taxRial: 3_125n },
+        { symbol: "ناشناس", side: "buy", date: "2026-11-23", quantity: 10n, priceRial: 1_000n },
+      ],
+    });
+    await updateTradeImport(ws(), id, {
+      trades: [
+        { index: 0, quantity: 300n, strategyTags: ["نوسان‌گیری"] },
+        { index: 2, excluded: true },
+      ],
+    });
+
+    const results = await Promise.allSettled([approveProposal(ws(), sources, id), approveProposal(ws(), sources, id)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")?.reason).toBeInstanceOf(ProposalNotPendingError);
+
+    const after = replay((await loadEvents(ws(), [accountId])).map((entry) => entry.event));
+    // +300 bought - 50 sold = +250 net shares.
+    expect(after.positions.get(SHABANDAR)?.quantity).toBe(beforeShabandar + 250n);
+    expect((await getProposal(ws(), id)).status).toBe("applied");
+  });
+
+  it("rolls back all trades and marks failed if any included trade oversells the holding", async () => {
+    const before = await loadEvents(ws(), [accountId]);
+    const { id } = await createTradeImportProposal(ws(), sources, {
+      accountId,
+      source: "agent",
+      trades: [
+        { symbol: "شبندر", side: "buy", date: "2026-11-24", quantity: 10n, priceRial: 12_000n },
+        { symbol: "شبندر", side: "sell", date: "2026-11-24", quantity: 999_999n, priceRial: 12_000n },
+      ],
+    });
+    await expect(approveProposal(ws(), sources, id)).rejects.toThrow(LedgerRejectedError);
+    expect(await loadEvents(ws(), [accountId])).toHaveLength(before.length);
+    expect((await getProposal(ws(), id)).status).toBe("failed");
   });
 });

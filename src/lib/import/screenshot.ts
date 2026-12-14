@@ -6,6 +6,7 @@ import { generateText, Output } from "ai";
 import { z } from "zod";
 
 import { modelFor } from "@/lib/ai/models";
+import { jalaliToIso } from "@/lib/dates";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 
 import type { ImportRow } from "@/lib/proposals/service";
@@ -13,15 +14,17 @@ import type { ImportRow } from "@/lib/proposals/service";
 export const screenshotExtraction = z.object({
   broker: z.string().nullable().describe("Broker or platform name if visible, e.g. مفید, آگاه"),
   pageKind: z
-    .enum(["portfolio", "watchlist", "orders", "account_statement", "other"])
-    .describe("What the screenshot shows. Only 'portfolio' lists the holdings of the account."),
+    .enum(["portfolio", "trades", "watchlist", "orders", "account_statement", "other"])
+    .describe(
+      "What the screenshot shows: 'portfolio' for account holdings, 'trades' for executed buy/sell trades or confirmations, 'orders' for an order list (which may include executed orders), 'watchlist', 'account_statement', or 'other'.",
+    ),
   priceColumn: z
     .enum(["average_buy", "break_even", "none"])
     .describe(
-      "Which per-share cost column was read: 'average_buy' for میانگین خرید/قیمت خرید, 'break_even' for قیمت سربه‌سر/سر به سر, 'none' if neither is visible.",
+      "Which per-share cost column was read for portfolio rows: 'average_buy' for میانگین خرید/قیمت خرید, 'break_even' for قیمت سربه‌سر/سر به سر, 'none' if neither is visible.",
     ),
   cashRial: z.number().nullable().describe("Account cash balance in rial (مانده), not buying power (قدرت خرید). Null if not visible."),
-  rowsCutOff: z.boolean().describe("True if the holdings list is scrolled or cut so some rows are not visible."),
+  rowsCutOff: z.boolean().describe("True if the list is scrolled or cut so some rows are not visible."),
   rows: z.array(
     z.object({
       symbol: z.string().describe("Ticker exactly as shown, Persian letters"),
@@ -31,6 +34,19 @@ export const screenshotExtraction = z.object({
       valueRial: z.number().nullable().describe("Current value (ارزش فعلی) in rial if shown"),
     }),
   ),
+  trades: z
+    .array(
+      z.object({
+        symbol: z.string().describe("Ticker exactly as shown, Persian letters"),
+        side: z.enum(["buy", "sell"]).describe("خرید = buy, فروش = sell"),
+        quantity: z.number().describe("Executed share quantity (تعداد / حجم انجام‌شده). Use 0 for unexecuted or cancelled orders."),
+        priceRial: z.number().nullable().describe("Execution price per share in rial (قیمت / میانگین قیمت انجام‌شده)"),
+        dateJalali: z.string().nullable().describe("Jalali trade date as YYYY/MM/DD if visible (e.g. 1405/08/22), else null"),
+        feeRial: z.number().nullable().describe("Brokerage fee in rial if shown separately, else null"),
+        taxRial: z.number().nullable().describe("Sale tax in rial if shown separately, else null"),
+      }),
+    )
+    .default([]),
   notes: z.array(z.string()).describe("Anything uncertain, in Persian"),
 });
 
@@ -41,9 +57,10 @@ Rules:
 - Copy numbers exactly; drop thousands separators; Persian digits become ASCII digits.
 - Read only what is visible. Never guess a value; use null when a cell is not readable.
 - If a row is cut off and its symbol is not fully visible, leave the whole row out and set rowsCutOff to true. Never guess a symbol.
-- A holding may show a second line labelled «جایزه» with its own quantity: put that quantity in pendingBonus, not in quantity.
-- Columns: تعداد = quantity; قیمت سربه‌سر = break_even; میانگین خرید = average_buy; ارزش فعلی = value; مانده = cash balance; قدرت خرید is NOT cash.
-- If the page is a watchlist (دیده‌بان) or order form, set pageKind accordingly and return no rows.`;
+- For portfolio holdings pages: set pageKind to 'portfolio', fill rows, leave trades empty. A holding may show a second line labelled «جایزه» with its own quantity: put that quantity in pendingBonus, not in quantity. Columns: تعداد = quantity; قیمت سربه‌سر = break_even; میانگین خرید = average_buy; ارزش فعلی = value; مانده = cash balance; قدرت خرید is NOT cash.
+- For executed trades pages (معاملات انجام‌شده / گزارش معاملات / تاییدیه معامله / تاریخچه خرید و فروش): set pageKind to 'trades', fill trades, leave rows empty.
+- For order lists (سفارش‌ها / سفارش‌های امروز): set pageKind to 'orders', leave rows empty, and only include orders with executed volume (حجم انجام‌شده > 0) in trades, using the executed quantity (not ordered quantity). Skip cancelled or untouched open orders.
+- If the page is a watchlist (دیده‌بان) or blank order entry form, set pageKind accordingly and return empty rows and trades.`;
 
 export async function readScreenshot(image: Uint8Array, mediaType: string) {
   const { output } = await generateText({
@@ -105,4 +122,50 @@ export function screenshotToImport(reading: ScreenshotExtraction) {
   }
 
   return { rows, cashRial: reading.cashRial === null ? null : toRial(reading.cashRial), warnings };
+}
+
+export type ExtractedTradeRow = {
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: bigint;
+  priceRial: bigint;
+  date: string;
+  feeRial: bigint | null;
+  taxRial: bigint | null;
+};
+
+export function screenshotToTrades(reading: ScreenshotExtraction, fallbackDate: string) {
+  const warnings: string[] = [...reading.notes];
+  const tradePage = reading.pageKind === "trades" || reading.pageKind === "orders";
+  if (!tradePage) warnings.push("این تصویر صفحه‌ی معامله نیست؛ معامله‌ای از آن خوانده نشد.");
+  if (reading.pageKind === "orders") {
+    warnings.push("این تصویر فهرست سفارش‌هاست؛ قبل از تأیید مطمئن شوید همه‌ی ردیف‌ها واقعاً انجام شده‌اند و حجم انجام‌شده درست است.");
+  }
+  if (reading.rowsCutOff) warnings.push("همه‌ی ردیف‌ها در تصویر دیده نمی‌شوند؛ بقیه را با تصویر دیگر بفرستید.");
+
+  const trades: ExtractedTradeRow[] = [];
+  let missingDateWarned = false;
+  for (const row of tradePage ? reading.trades : []) {
+    const symbol = normalizeFa(row.symbol);
+    if (!(row.quantity > 0) || row.priceRial === null || !(row.priceRial > 0)) {
+      if (row.quantity > 0) warnings.push(`قیمت معامله‌ی ${symbol} خوانده نشد؛ این ردیف کنار گذاشته شد.`);
+      continue;
+    }
+    const parsedDate = row.dateJalali ? jalaliToIso(row.dateJalali) : null;
+    if (!parsedDate && !missingDateWarned) {
+      warnings.push("تاریخ بعضی معامله‌ها در تصویر دیده نشد و تاریخ امروز گذاشته شد؛ قبل از تأیید تاریخ را چک کنید.");
+      missingDateWarned = true;
+    }
+    trades.push({
+      symbol,
+      side: row.side,
+      quantity: toRial(row.quantity),
+      priceRial: toRial(row.priceRial),
+      date: parsedDate ?? fallbackDate,
+      feeRial: row.feeRial !== null && row.feeRial >= 0 ? toRial(row.feeRial) : null,
+      taxRial: row.taxRial !== null && row.taxRial >= 0 ? toRial(row.taxRial) : null,
+    });
+  }
+
+  return { trades, warnings };
 }

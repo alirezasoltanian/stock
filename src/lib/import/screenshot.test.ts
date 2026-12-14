@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { screenshotToImport, type ScreenshotExtraction } from "./screenshot";
+import { screenshotToImport, screenshotToTrades, type ScreenshotExtraction } from "./screenshot";
 
 const base: ScreenshotExtraction = {
   broker: "مفید",
@@ -9,6 +9,7 @@ const base: ScreenshotExtraction = {
   cashRial: 602_488_143,
   rowsCutOff: false,
   rows: [],
+  trades: [],
   notes: [],
 };
 
@@ -54,5 +55,78 @@ describe("turning a screenshot reading into import rows", () => {
     });
     expect(result.rows).toEqual([]);
     expect(result.warnings.join(" ")).toMatch(/ب/);
+  });
+});
+
+describe("turning a screenshot reading into trade rows", () => {
+  const tradeBase: ScreenshotExtraction = {
+    ...base,
+    pageKind: "trades",
+    priceColumn: "none",
+    cashRial: null,
+  };
+
+  it("extracts executed buy and sell trades with normalized symbols and Jalali dates", () => {
+    const result = screenshotToTrades(
+      {
+        ...tradeBase,
+        trades: [
+          { symbol: "فولاد", side: "buy", quantity: 1000, priceRial: 5200, dateJalali: "1405/08/22", feeRial: 19_302, taxRial: null },
+          { symbol: "شپنا", side: "sell", quantity: 500, priceRial: 6100, dateJalali: "۱۴۰۵/۰۸/۲۱", feeRial: null, taxRial: 15_250 },
+        ],
+      },
+      "2026-11-15",
+    );
+    expect(result.trades).toEqual([
+      { symbol: "فولاد", side: "buy", quantity: 1000n, priceRial: 5200n, date: "2026-11-13", feeRial: 19_302n, taxRial: null },
+      { symbol: "شپنا", side: "sell", quantity: 500n, priceRial: 6100n, date: "2026-11-12", feeRial: null, taxRial: 15_250n },
+    ]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("uses the fallback date and warns when a trade has no readable date", () => {
+    const result = screenshotToTrades(
+      {
+        ...tradeBase,
+        trades: [{ symbol: "فولاد", side: "buy", quantity: 200, priceRial: 5000, dateJalali: null, feeRial: null, taxRial: null }],
+      },
+      "2026-11-15",
+    );
+    expect(result.trades[0]?.date).toBe("2026-11-15");
+    expect(result.warnings.join(" ")).toMatch(/تاریخ/);
+  });
+
+  it("warns on an orders screenshot so the member verifies execution, and ignores non-trade pages", () => {
+    const orders = screenshotToTrades(
+      {
+        ...tradeBase,
+        pageKind: "orders",
+        trades: [{ symbol: "فولاد", side: "buy", quantity: 100, priceRial: 5000, dateJalali: "1405/08/22", feeRial: null, taxRial: null }],
+      },
+      "2026-11-15",
+    );
+    expect(orders.trades).toHaveLength(1);
+    expect(orders.warnings.join(" ")).toMatch(/سفارش/);
+
+    const watchlist = screenshotToTrades({ ...tradeBase, pageKind: "watchlist" }, "2026-11-15");
+    expect(watchlist.trades).toEqual([]);
+    expect(watchlist.warnings.join(" ")).toMatch(/معامله/);
+  });
+
+  it("drops trades without usable quantity or price and warns when rows are cut off", () => {
+    const result = screenshotToTrades(
+      {
+        ...tradeBase,
+        rowsCutOff: true,
+        trades: [
+          { symbol: "الف", side: "buy", quantity: 0, priceRial: 1000, dateJalali: "1405/08/22", feeRial: null, taxRial: null },
+          { symbol: "ب", side: "sell", quantity: 10, priceRial: null, dateJalali: "1405/08/22", feeRial: null, taxRial: null },
+        ],
+      },
+      "2026-11-15",
+    );
+    expect(result.trades).toEqual([]);
+    expect(result.warnings.join(" ")).toMatch(/ب/);
+    expect(result.warnings.join(" ")).toMatch(/همه‌ی ردیف‌ها/);
   });
 });

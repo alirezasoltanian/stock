@@ -54,6 +54,7 @@ const TOOL_TITLES: Record<string, string> = {
   list_accounts: "فهرست حساب‌ها",
   list_proposals: "فهرست پیشنهادها",
   import_portfolio_file: "ساختن پیشنهاد از فایل",
+  propose_trades: "ساختن پیشنهاد معامله",
   instrument_quote: "قیمت نماد",
   instrument_history: "تاریخچه‌ی قیمت",
   index_history: "تاریخچه‌ی شاخص",
@@ -143,7 +144,7 @@ function ToolLine({ part, running, run }: { part: ToolPart; running: boolean; ru
     if (parsed.success) return <AppActionOutput output={parsed.data} run={run} />;
   }
 
-  if (output && name === "import_portfolio_file" && typeof output.link === "string") {
+  if (output && (name === "import_portfolio_file" || name === "propose_trades") && typeof output.link === "string") {
     return (
       <div className="grid gap-2 rounded-lg border p-3 text-sm">
         <span>{String(output.title)}</span>

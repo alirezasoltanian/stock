@@ -57,6 +57,13 @@
       "when": 1794596441579,
       "tag": "0007_conversations",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797206146185,
+      "tag": "0008_trade_import_proposal",
+      "breakpoints": true
     }
   ]
 }
