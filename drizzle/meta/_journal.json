@@ -64,6 +64,13 @@
       "when": 1797206146185,
       "tag": "0008_trade_import_proposal",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797206866394,
+      "tag": "0009_journal_and_rules",
+      "breakpoints": true
     }
   ]
 }

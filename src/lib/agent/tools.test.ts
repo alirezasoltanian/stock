@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { instrument, organization } from "@/db/schema";
+import { createPersonalRule } from "@/lib/journal/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { createAccount, createBroker, createHolder, recordOpeningBalance } from "@/lib/portfolio/service";
 import { createTestDb } from "@/test/db";
@@ -86,5 +87,43 @@ describe("assistant tools", () => {
       trades: [{ symbol: "فولاد", side: "buy", quantity: 100, priceRial: 5000 }],
     });
     expect(result).toEqual({ error: "این حساب پیدا نشد." });
+  });
+
+  it("checks personal rules before a trade and journals a decision", async () => {
+    await createPersonalRule(ws(), {
+      kind: "max_position_weight_pct",
+      title: "سقف ۲۰٪ تک‌سهم",
+      severity: "hard",
+      params: { maxPercent: 20 },
+    });
+    const tools = buildTools(ws(), sources);
+    const check = await run(tools.check_trade_rules, {
+      symbol: "فولاد",
+      side: "buy",
+      quantity: 500,
+      priceRial: 5000,
+      stopLossRial: 4500,
+      targetPriceRial: 6000,
+    });
+    expect(check.plannedRiskReward).toBe(2);
+    expect(check.evaluations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "max_position_weight_pct", status: "fail" })]),
+    );
+
+    const saved = await run(tools.create_journal_entry, {
+      symbol: "فولاد",
+      action: "buy",
+      thesis: "شکست مقاومت ۵۰۰۰ با حجم بالا",
+      invalidation: "برگشت زیر ۴۵۰۰",
+      entryPriceRial: 5000,
+      stopLossRial: 4500,
+      targetPriceRial: 6000,
+      confidence: 4,
+      emotionalState: "calm",
+    });
+    expect(saved).toMatchObject({ id: expect.any(String), plannedRiskReward: 2 });
+
+    const listed = await run(tools.list_journal_entries, {});
+    expect(listed.summary).toMatchObject({ total: 1 });
   });
 });

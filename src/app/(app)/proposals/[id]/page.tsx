@@ -1,7 +1,8 @@
+import { inArray } from "drizzle-orm";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { AlertTriangleIcon, GiftIcon } from "lucide-react";
+import { AlertTriangleIcon, GiftIcon, ShieldAlertIcon } from "lucide-react";
 
 import { ProposalReview } from "@/components/import/proposal-review";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
@@ -9,10 +10,14 @@ import { proposalStatusLabels as statusLabels } from "@/components/import/status
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { instrument } from "@/db/schema";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { isoToJalali } from "@/lib/dates";
 import { formatNumberFa, formatRial, formatToman } from "@/lib/format";
+import { evaluatePersonalRules } from "@/lib/journal/rules-engine";
+import { buildPortfolioRuleSnapshot, listPersonalRules } from "@/lib/journal/service";
+import { liveSources } from "@/lib/market/sources";
 import { listAccounts } from "@/lib/portfolio/service";
 import { getProposal } from "@/lib/proposals/service";
 
@@ -74,9 +79,68 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
     const buyValue = included.filter((trade) => trade.side === "buy").reduce((sum, trade) => sum + trade.quantity * trade.priceRial, 0n);
     const sellValue = included.filter((trade) => trade.side === "sell").reduce((sum, trade) => sum + trade.quantity * trade.priceRial, 0n);
 
+    const ruleAlerts: { key: string; symbol: string; title: string; severity: "warn" | "hard"; status: "fail" | "needs_check"; message: string }[] = [];
+    if (status === "pending" && included.length > 0) {
+      const rules = (await listPersonalRules(ctx)).filter((rule) => rule.active);
+      if (rules.length > 0) {
+        const insCodes = included.flatMap((trade) => (trade.insCode ? [trade.insCode] : []));
+        const [snapshot, sectors] = await Promise.all([
+          buildPortfolioRuleSnapshot(ctx, liveSources),
+          insCodes.length
+            ? ctx.db.select({ insCode: instrument.insCode, sectorName: instrument.sectorName }).from(instrument).where(inArray(instrument.insCode, insCodes))
+            : Promise.resolve([]),
+        ]);
+        const sectorBy = new Map(sectors.map((row) => [row.insCode, row.sectorName]));
+        for (const [idx, trade] of included.entries()) {
+          const evaluations = evaluatePersonalRules(
+            rules,
+            {
+              side: trade.side,
+              insCode: trade.insCode,
+              symbol: trade.symbol,
+              sectorName: trade.insCode ? (sectorBy.get(trade.insCode) ?? null) : null,
+              quantity: trade.quantity,
+              priceRial: trade.priceRial,
+            },
+            snapshot,
+          );
+          for (const evaluation of evaluations) {
+            if (evaluation.status !== "pass") {
+              ruleAlerts.push({
+                key: `${idx}-${evaluation.ruleId}`,
+                symbol: trade.symbol,
+                title: evaluation.title,
+                severity: evaluation.severity,
+                status: evaluation.status,
+                message: evaluation.message,
+              });
+            }
+          }
+        }
+      }
+    }
+
     return (
       <>
         {header}
+        {ruleAlerts.length > 0 && (
+          <Alert variant={ruleAlerts.some((alert) => alert.status === "fail" && alert.severity === "hard") ? "destructive" : "default"}>
+            <ShieldAlertIcon />
+            <AlertTitle>بررسی قواعد شخصی پیش از تأیید</AlertTitle>
+            <AlertDescription>
+              <ul className="list-disc space-y-1 ps-4">
+                {ruleAlerts.map((alert) => (
+                  <li key={alert.key}>
+                    <span className="font-medium">
+                      [{alert.symbol}] {alert.title}:
+                    </span>{" "}
+                    {alert.message}
+                  </li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
         <div className="grid gap-4 sm:grid-cols-3">
           <Card>
             <CardHeader>

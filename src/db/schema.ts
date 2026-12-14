@@ -1,4 +1,5 @@
 export * from "./auth-tables";
 export * from "./chat-schema";
+export * from "./journal-schema";
 export * from "./portfolio-schema";
 export * from "./proposal-schema";

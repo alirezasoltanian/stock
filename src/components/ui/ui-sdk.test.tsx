@@ -6,6 +6,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { TradeScreenshotDialog } from "@/components/import/import-card";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
+import { NewDecisionDialog, ReviewDecisionDialog } from "@/components/journal/journal-dialogs";
+import { RulesPanel } from "@/components/journal/rules-panel";
 import { OptionSelect } from "@/components/option-select";
 import { InstrumentPicker } from "@/components/portfolio/instrument-picker";
 
@@ -16,6 +18,14 @@ vi.mock("@/app/(app)/import-actions", () => ({
   startImportAction: vi.fn(),
   editTradeImportAction: vi.fn(),
   decideProposalAction: vi.fn(),
+}));
+vi.mock("@/app/(app)/journal-actions", () => ({
+  createJournalEntryAction: vi.fn(),
+  reviewJournalEntryAction: vi.fn(),
+  createPersonalRuleAction: vi.fn(),
+  installRulePresetsAction: vi.fn(),
+  togglePersonalRuleAction: vi.fn(),
+  deletePersonalRuleAction: vi.fn(),
 }));
 
 describe("shared UI SDK controls", () => {
@@ -79,5 +89,33 @@ describe("shared UI SDK controls", () => {
     expect(markup).toContain('aria-label="ثبت فولاد"');
     expect(markup).toContain('aria-label="قیمت ریالی فولاد"');
     expect(markup).toContain("تأیید و ثبت معامله‌ها");
+  });
+
+  it("renders journal dialogs and personal rules controls with accessible Persian labels", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <NewDecisionDialog today="1405/08/22" />
+        <ReviewDecisionDialog entryId="00000000-0000-0000-0000-000000000003" symbol="فولاد" />
+        <RulesPanel
+          editable
+          rules={[
+            {
+              id: "r1",
+              kind: "max_position_weight_pct",
+              title: "سقف ۲۰٪ برای هر نماد",
+              description: "کنترل تمرکز",
+              severity: "hard",
+              params: { maxPercent: 20 },
+              active: true,
+            },
+          ]}
+        />
+      </div>,
+    );
+
+    expect(markup).toContain("تصمیم جدید");
+    expect(markup).toContain("بازبینی پس از نتیجه");
+    expect(markup).toContain("افزودن قواعد استاندارد پیشنهادی");
+    expect(markup).toContain('aria-label="فعال بودن سقف ۲۰٪ برای هر نماد"');
   });
 });

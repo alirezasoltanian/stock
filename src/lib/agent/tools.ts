@@ -7,12 +7,21 @@ import { tool } from "ai";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { z } from "zod";
 
-import { indexDaily } from "@/db/schema";
+import { indexDaily, instrument } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
 import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
 import { resolveSymbol } from "@/lib/import/resolve";
 import { readScreenshot, screenshotToImport, screenshotToTrades } from "@/lib/import/screenshot";
+import { plannedRiskReward, suggestedPositionSize, tradeCapitalRisk } from "@/lib/journal/metrics";
+import { evaluatePersonalRules } from "@/lib/journal/rules-engine";
+import {
+  buildPortfolioRuleSnapshot,
+  checkRulesForTrade,
+  createJournalEntry,
+  journalDashboard,
+  listPersonalRules,
+} from "@/lib/journal/service";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
@@ -201,7 +210,187 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
             note: trade.note ?? "",
           })),
         });
-        return { proposalId: created.id, title: created.title, link: `/proposals/${created.id}`, note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود." };
+        const rules = await listPersonalRules(ctx);
+        const ruleAlerts: { symbol: string; title: string; severity: string; status: string; message: string }[] = [];
+        if (rules.some((rule) => rule.active)) {
+          const snapshot = await buildPortfolioRuleSnapshot(ctx, sources);
+          for (const trade of trades) {
+            const match = await resolveSymbol(sources, trade.symbol).catch(() => ({ status: "unresolved" as const }));
+            const insCode = match.status === "unresolved" ? null : match.insCode;
+            const [inst] = insCode
+              ? await ctx.db.select({ sectorName: instrument.sectorName }).from(instrument).where(eq(instrument.insCode, insCode))
+              : [];
+            const evaluations = evaluatePersonalRules(
+              rules,
+              {
+                side: trade.side,
+                insCode,
+                symbol: trade.symbol,
+                sectorName: inst?.sectorName ?? null,
+                quantity: BigInt(trade.quantity),
+                priceRial: BigInt(trade.priceRial),
+              },
+              snapshot,
+            );
+            for (const item of evaluations) {
+              if (item.status !== "pass") {
+                ruleAlerts.push({ symbol: trade.symbol, title: item.title, severity: item.severity, status: item.status, message: item.message });
+              }
+            }
+          }
+        }
+        return {
+          proposalId: created.id,
+          title: created.title,
+          link: `/proposals/${created.id}`,
+          ruleAlerts,
+          note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+        };
+      },
+    }),
+
+    check_trade_rules: tool({
+      description:
+        "Checks a planned buy/sell trade against the member's active personal risk & behavioral rules (position weight, TSETMC sector concentration, cash reserve, R/R, capital risk, daily trade cap, checklists) and calculates exact R/R and suggested position sizes. Always call this before recommending or proposing a trade.",
+      inputSchema: z.object({
+        symbol: z.string().describe("Persian ticker, e.g. فولاد"),
+        side: z.enum(["buy", "sell"]),
+        quantity: z.number().int().positive(),
+        priceRial: z.number().int().positive().describe("Planned execution price per share in rial"),
+        stopLossRial: z.number().int().positive().optional().describe("Stop-loss price in rial"),
+        targetPriceRial: z.number().int().positive().optional().describe("Target price in rial"),
+      }),
+      execute: async ({ symbol, side, quantity, priceRial, stopLossRial, targetPriceRial }) => {
+        const match = await resolveSymbol(sources, symbol).catch(() => ({ status: "unresolved" as const }));
+        const insCode = match.status === "unresolved" ? null : match.insCode;
+        const entry = BigInt(priceRial);
+        const stop = stopLossRial ? BigInt(stopLossRial) : null;
+        const target = targetPriceRial ? BigInt(targetPriceRial) : null;
+        const qty = BigInt(quantity);
+        const { evaluations, snapshot } = await checkRulesForTrade(ctx, sources, {
+          side,
+          insCode,
+          symbol,
+          quantity: qty,
+          priceRial: entry,
+          stopLossRial: stop,
+          targetPriceRial: target,
+        });
+        const rr = plannedRiskReward({ side, entryPriceRial: entry, stopLossRial: stop, targetPriceRial: target });
+        const risk = tradeCapitalRisk({ entryPriceRial: entry, stopLossRial: stop, quantity: qty, netWorthRial: snapshot.netWorthRial });
+        const sharesAt1Pct = stop ? suggestedPositionSize({ netWorthRial: snapshot.netWorthRial, riskPercent: 1, entryPriceRial: entry, stopLossRial: stop }) : null;
+        const sharesAt2Pct = stop ? suggestedPositionSize({ netWorthRial: snapshot.netWorthRial, riskPercent: 2, entryPriceRial: entry, stopLossRial: stop }) : null;
+        return {
+          symbol,
+          plannedRiskReward: rr !== null ? Math.round(rr * 100) / 100 : null,
+          capitalRiskRial: str(risk?.riskRial),
+          capitalRiskPercent: risk?.riskPercent != null ? Math.round(risk.riskPercent * 100) / 100 : null,
+          suggestedSharesAt1Pct: str(sharesAt1Pct),
+          suggestedSharesAt2Pct: str(sharesAt2Pct),
+          evaluations,
+        };
+      },
+    }),
+
+    list_journal_entries: tool({
+      description:
+        "Returns the member's recent decision journal entries, process-vs-outcome analytics (average R-multiple, rule adherence, dangerous wins, due reviews, cognitive biases), and active personal rules.",
+      inputSchema: z.object({}),
+      execute: async () => {
+        const [dashboard, rules] = await Promise.all([journalDashboard(ctx), listPersonalRules(ctx)]);
+        return {
+          summary: dashboard.summary,
+          activeRules: rules.filter((r) => r.active).map((r) => ({ title: r.title, kind: r.kind, severity: r.severity, params: r.params })),
+          recentEntries: dashboard.entries.slice(0, 15).map((entry) => ({
+            id: entry.id,
+            symbol: entry.symbol,
+            action: entry.action,
+            decidedOn: entry.decidedOn,
+            horizon: entry.horizon,
+            thesis: entry.thesis,
+            invalidation: entry.invalidation,
+            entryPriceRial: str(entry.entryPriceRial),
+            stopLossRial: str(entry.stopLossRial),
+            targetPriceRial: str(entry.targetPriceRial),
+            emotionalState: entry.emotionalState,
+            biases: entry.biases,
+            reviewOn: entry.reviewOn,
+            reviewed: Boolean(entry.reviewedAt),
+            processQuality: entry.processQuality,
+            outcomeQuality: entry.outcomeQuality,
+            lesson: entry.lesson,
+          })),
+        };
+      },
+    }),
+
+    create_journal_entry: tool({
+      description:
+        "Records a pre-trade decision in the member's decision journal (thesis, invalidation trigger, pre-mortem, entry/stop/target prices, horizon, confidence, emotional state and biases). Does not modify the financial ledger.",
+      inputSchema: z.object({
+        symbol: z.string().describe("Persian ticker, e.g. فولاد"),
+        action: z.enum(["buy", "sell", "hold", "pass"]),
+        thesis: z.string().min(3).describe("Falsifiable reason for the decision"),
+        invalidation: z.string().optional().describe("Condition that invalidates the thesis"),
+        preMortem: z.string().optional().describe("Most likely cause if this trade fails"),
+        entryPriceRial: z.number().int().positive().optional(),
+        stopLossRial: z.number().int().positive().optional(),
+        targetPriceRial: z.number().int().positive().optional(),
+        quantity: z.number().int().positive().optional(),
+        horizon: z.enum(["scalp", "swing", "position", "long_term"]).default("swing"),
+        confidence: z.number().int().min(1).max(5).default(3),
+        emotionalState: z.enum(["calm", "fomo", "anxious", "revenge", "overconfident", "bored"]).default("calm"),
+        biases: z.array(z.string()).optional(),
+        reviewOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      }),
+      execute: async (input) => {
+        const match = await resolveSymbol(sources, input.symbol).catch(() => ({ status: "unresolved" as const }));
+        const insCode = match.status === "unresolved" ? null : match.insCode;
+        const entry = input.entryPriceRial ? BigInt(input.entryPriceRial) : null;
+        const stop = input.stopLossRial ? BigInt(input.stopLossRial) : null;
+        const target = input.targetPriceRial ? BigInt(input.targetPriceRial) : null;
+        const qty = input.quantity ? BigInt(input.quantity) : null;
+        const ruleChecksSnapshot =
+          (input.action === "buy" || input.action === "sell") && entry && qty
+            ? (await checkRulesForTrade(ctx, sources, {
+                side: input.action,
+                insCode,
+                symbol: input.symbol,
+                quantity: qty,
+                priceRial: entry,
+                stopLossRial: stop,
+                targetPriceRial: target,
+              })).evaluations
+            : [];
+        const saved = await createJournalEntry(ctx, {
+          insCode,
+          symbol: input.symbol,
+          action: input.action,
+          decidedOn: tehranDate(),
+          horizon: input.horizon,
+          thesis: input.thesis,
+          invalidation: input.invalidation,
+          preMortem: input.preMortem,
+          entryPriceRial: entry,
+          stopLossRial: stop,
+          targetPriceRial: target,
+          quantity: qty,
+          confidence: input.confidence,
+          emotionalState: input.emotionalState,
+          biases: input.biases ?? [],
+          ruleChecksSnapshot,
+          reviewOn: input.reviewOn ?? null,
+        });
+        const rr =
+          input.action === "buy" || input.action === "sell"
+            ? plannedRiskReward({ side: input.action, entryPriceRial: entry, stopLossRial: stop, targetPriceRial: target })
+            : null;
+        return {
+          id: saved.id,
+          link: "/journal",
+          plannedRiskReward: rr !== null ? Math.round(rr * 100) / 100 : null,
+          ruleViolations: ruleChecksSnapshot.filter((item) => item.status === "fail"),
+        };
       },
     }),
 
