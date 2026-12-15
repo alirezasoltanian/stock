@@ -1,22 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { MessageSquarePlusIcon } from "lucide-react";
+import { BrainIcon, MessageSquarePlusIcon } from "lucide-react";
 
+import { MemoryPanel } from "@/components/assistant/memory-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { listConversations } from "@/lib/chat/conversations";
 import { tehranDate } from "@/lib/dates";
 import { formatJalali } from "@/lib/format";
+import { listMemories } from "@/lib/memory/service";
 
 import { newConversationAction } from "./actions";
 
 export const metadata: Metadata = { title: "دستیار" };
 
 export default async function AssistantPage() {
-  const { ctx, user } = await workspaceCtx({ portfolio: ["read"] });
-  const conversations = await listConversations({ ...ctx, userId: user.id });
+  const { ctx, user, workspace } = await workspaceCtx({ portfolio: ["read"] });
+  const editable = roleCan(workspace.role, { portfolio: ["write"] });
+  const [conversations, activeMemories, pendingMemories] = await Promise.all([
+    listConversations({ ...ctx, userId: user.id }),
+    listMemories(ctx, "active"),
+    listMemories(ctx, "pending"),
+  ]);
 
   return (
     <>
@@ -46,6 +54,23 @@ export default async function AssistantPage() {
           </CardContent>
         </Card>
       )}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <BrainIcon className="size-4" /> حافظهٔ بلندمدت دستیار
+          </CardTitle>
+          <CardDescription>
+            با دستور صریح شما («یادت بمونه...») مستقیم ذخیره می‌شود؛ پیشنهادهای خود دستیار تا تأیید شما وارد حافظهٔ فعال نمی‌شوند.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <MemoryPanel
+            editable={editable}
+            active={activeMemories.map((m) => ({ id: m.id, category: m.category, source: m.source, content: m.content, reason: m.reason }))}
+            pending={pendingMemories.map((m) => ({ id: m.id, category: m.category, source: m.source, content: m.content, reason: m.reason }))}
+          />
+        </CardContent>
+      </Card>
     </>
   );
 }

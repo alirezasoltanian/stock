@@ -9,6 +9,7 @@ import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { fileKeyOf, forModel, storeAttachments } from "@/lib/chat/attachments";
 import { loadMessages, saveMessages } from "@/lib/chat/conversations";
 import { liveSources } from "@/lib/market/sources";
+import { loadActiveMemoryPrompt } from "@/lib/memory/service";
 import { fileStorage } from "@/lib/storage";
 
 export const maxDuration = 300;
@@ -144,8 +145,10 @@ export async function POST(request: Request) {
     });
   }
 
+  const memoryPrompt = await loadActiveMemoryPrompt(ctx);
+
   return createAgentUIStreamResponse({
-    agent: createAssistant(ctx, liveSources, currentPage, continued),
+    agent: createAssistant(ctx, liveSources, currentPage, continued, memoryPrompt),
     uiMessages: forModel(transcript, stored.inline),
     originalMessages: transcript as AssistantMessage[],
     generateMessageId: () => crypto.randomUUID(),

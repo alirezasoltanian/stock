@@ -20,17 +20,14 @@ export const metadata: Metadata = { title: "پورتفولیوها" };
 export default async function PortfoliosPage() {
   const { ctx, workspace } = await workspaceCtx();
   const canWrite = roleCan(workspace.role, { portfolio: ["write"] });
-  const [holders, brokers, accounts, portfolios] = await Promise.all([
+  const [holders, brokers, accounts, portfolios, ledgerAccounts] = await Promise.all([
     listHolders(ctx),
     listBrokers(ctx),
     listAccounts(ctx),
     listPortfolios(ctx),
+    ctx.db.selectDistinct({ accountId: ledgerEntry.accountId }).from(ledgerEntry).where(eq(ledgerEntry.organizationId, ctx.organizationId)),
   ]);
-  const withLedger = new Set(
-    (await ctx.db.selectDistinct({ accountId: ledgerEntry.accountId }).from(ledgerEntry).where(eq(ledgerEntry.organizationId, ctx.organizationId))).map(
-      (row) => row.accountId,
-    ),
-  );
+  const withLedger = new Set(ledgerAccounts.map((row) => row.accountId));
   const accountTitle = (account: (typeof accounts)[number]) =>
     `${account.holderName} · ${account.brokerName}${account.label ? ` (${account.label})` : ""}`;
   const accountOptions = accounts.map((account) => ({ id: account.id, title: accountTitle(account) }));
@@ -63,13 +60,11 @@ export default async function PortfoliosPage() {
                   <WalletIcon />
                 </EmptyMedia>
                 <EmptyTitle>هنوز حسابی نیست</EmptyTitle>
-                <EmptyDescription>
-                  {holders.length === 0 ? "اول یک سهامدار بسازید، بعد حساب کارگزاری‌اش را." : "حساب کارگزاری را اضافه کنید."}
-                </EmptyDescription>
+                <EmptyDescription>حساب کارگزاری خود را اضافه کنید تا بتوانید تراز افتتاحیه و معامله‌ها را ثبت کنید.</EmptyDescription>
               </EmptyHeader>
               {canWrite && (
                 <EmptyContent>
-                  {holders.length === 0 ? <NewHolderDialog /> : <NewAccountDialog holders={holders} brokers={brokers.map((b) => b.name)} />}
+                  <NewAccountDialog holders={holders} brokers={brokers.map((b) => b.name)} redirectToAccount />
                 </EmptyContent>
               )}
             </Empty>

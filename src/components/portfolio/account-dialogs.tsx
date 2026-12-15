@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { PlusIcon } from "lucide-react";
 
 import {
@@ -70,18 +71,33 @@ export function NewHolderDialog() {
   );
 }
 
-export function NewAccountDialog({ holders, brokers }: { holders: { id: string; name: string }[]; brokers: string[] }) {
+export function NewAccountDialog({
+  holders,
+  brokers,
+  triggerLabel = "حساب کارگزاری",
+  redirectToAccount = false,
+}: {
+  holders: { id: string; name: string }[];
+  brokers: string[];
+  triggerLabel?: string;
+  redirectToAccount?: boolean;
+}) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [holderId, setHolderId] = useState(holders[0]?.id ?? "");
+  const [holderName, setHolderName] = useState("خودم");
   const [brokerName, setBrokerName] = useState("");
   const [label, setLabel] = useState("");
   const { pending, execute } = useAction();
   const suggestions = [...new Set([...brokers, ...COMMON_BROKERS])];
+  const hasHolders = holders.length > 0;
+  const effectiveHolderId = hasHolders ? (holders.some((h) => h.id === holderId) ? holderId : holders[0].id) : "";
+  const canSubmit = !pending && brokerName.trim().length > 0 && (hasHolders ? Boolean(effectiveHolderId) : holderName.trim().length > 0);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button disabled={holders.length === 0} />}>
-        <PlusIcon /> حساب کارگزاری
+      <DialogTrigger render={<Button />}>
+        <PlusIcon /> {triggerLabel}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
@@ -89,18 +105,36 @@ export function NewAccountDialog({ holders, brokers }: { holders: { id: string; 
           <DialogDescription>یک سهامدار نزد یک کارگزاری. موجودی سهم و نقد در حساب نگه داشته می‌شود.</DialogDescription>
         </DialogHeader>
         <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="account-holder">سهامدار</FieldLabel>
-            <OptionSelect
-              id="account-holder"
-              value={holderId}
-              onValueChange={setHolderId}
-              options={holders.map((holder) => ({ value: holder.id, label: holder.name }))}
-            />
-          </Field>
+          {hasHolders ? (
+            <Field>
+              <FieldLabel htmlFor="account-holder">سهامدار</FieldLabel>
+              <OptionSelect
+                id="account-holder"
+                value={effectiveHolderId}
+                onValueChange={setHolderId}
+                options={holders.map((holder) => ({ value: holder.id, label: holder.name }))}
+              />
+            </Field>
+          ) : (
+            <Field>
+              <FieldLabel htmlFor="account-holder-name">نام سهامدار</FieldLabel>
+              <Input
+                id="account-holder-name"
+                value={holderName}
+                onChange={(event) => setHolderName(event.target.value)}
+                placeholder="مثلاً خودم"
+              />
+            </Field>
+          )}
           <Field>
             <FieldLabel htmlFor="account-broker">کارگزاری</FieldLabel>
-            <Input id="account-broker" list="broker-names" value={brokerName} onChange={(event) => setBrokerName(event.target.value)} />
+            <Input
+              id="account-broker"
+              list="broker-names"
+              value={brokerName}
+              onChange={(event) => setBrokerName(event.target.value)}
+              placeholder="مثلاً مفید یا آگاه"
+            />
             <datalist id="broker-names">
               {suggestions.map((name) => (
                 <option key={name} value={name}>
@@ -111,21 +145,28 @@ export function NewAccountDialog({ holders, brokers }: { holders: { id: string; 
           </Field>
           <Field>
             <FieldLabel htmlFor="account-label">توضیح (اختیاری)</FieldLabel>
-            <Input id="account-label" value={label} onChange={(event) => setLabel(event.target.value)} />
+            <Input id="account-label" value={label} onChange={(event) => setLabel(event.target.value)} placeholder="مثلاً حساب اصلی" />
           </Field>
         </FieldGroup>
         <DialogFooter>
           <Button
-            disabled={pending || !holderId || !brokerName.trim()}
+            disabled={!canSubmit}
             onClick={() =>
-              execute(() => createAccountAction({ holderId, brokerName, label }), {
-                success: "حساب ثبت شد.",
-                onDone: () => {
-                  setBrokerName("");
-                  setLabel("");
-                  setOpen(false);
+              execute(
+                () =>
+                  createAccountAction(
+                    hasHolders ? { holderId: effectiveHolderId, brokerName, label } : { holderName, brokerName, label },
+                  ),
+                {
+                  success: "حساب ثبت شد.",
+                  onDone: (result) => {
+                    setBrokerName("");
+                    setLabel("");
+                    setOpen(false);
+                    if (redirectToAccount) router.push(`/accounts/${result.accountId}`);
+                  },
                 },
-              })
+              )
             }
           >
             ثبت

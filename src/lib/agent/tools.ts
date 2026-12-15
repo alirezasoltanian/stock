@@ -22,6 +22,7 @@ import {
   journalDashboard,
   listPersonalRules,
 } from "@/lib/journal/service";
+import { decideMemory, deleteMemory, listMemories, saveMemory, suggestMemory } from "@/lib/memory/service";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
@@ -391,6 +392,76 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
           plannedRiskReward: rr !== null ? Math.round(rr * 100) / 100 : null,
           ruleViolations: ruleChecksSnapshot.filter((item) => item.status === "fail"),
         };
+      },
+    }),
+
+    save_memory: tool({
+      description:
+        "Saves a long-term memory as ACTIVE immediately. Call this ONLY when the member explicitly asked to remember something (e.g. «یادت بمونه...», «این رو ذخیره کن»). Never call this on your own initiative — use suggest_memory instead.",
+      inputSchema: z.object({
+        content: z.string().trim().min(3).max(400).describe("Concise Persian note to remember across future conversations"),
+        category: z.enum(["strategy", "risk", "preference", "fact", "watchlist"]).default("preference"),
+      }),
+      execute: async ({ content, category }) => {
+        const saved = await saveMemory(ctx, { content, category, source: "explicit" });
+        return { memoryId: saved.id, status: saved.status, content: saved.content, category: saved.category };
+      },
+    }),
+
+    suggest_memory: tool({
+      description:
+        "Proposes a long-term memory when you detect an important lasting preference, strategy or risk habit that the member did NOT explicitly ask to save. Stores it as PENDING and asks the member to confirm before it becomes active.",
+      inputSchema: z.object({
+        content: z.string().trim().min(3).max(400).describe("Concise Persian note proposed for long-term memory"),
+        category: z.enum(["strategy", "risk", "preference", "fact", "watchlist"]).default("preference"),
+        reason: z.string().trim().max(200).optional().describe("Short Persian reason why this is worth remembering"),
+      }),
+      execute: async ({ content, category, reason }) => {
+        const { memory, alreadyActive } = await suggestMemory(ctx, { content, category, reason });
+        return {
+          memoryId: memory.id,
+          status: memory.status,
+          alreadyActive,
+          content: memory.content,
+          category: memory.category,
+          reason: memory.reason,
+          note: alreadyActive ? "این نکته از قبل در حافظهٔ فعال هست." : "تا عضو تأیید نکند وارد حافظهٔ فعال نمی‌شود.",
+        };
+      },
+    }),
+
+    confirm_memory: tool({
+      description: "Approves or dismisses a pending suggested memory after the member replies yes/no in chat.",
+      inputSchema: z.object({
+        memoryId: z.uuid(),
+        decision: z.enum(["approve", "dismiss"]),
+      }),
+      execute: async ({ memoryId, decision }) => {
+        const updated = await decideMemory(ctx, memoryId, decision);
+        return { memoryId: updated.id, status: updated.status, content: updated.content };
+      },
+    }),
+
+    list_memories: tool({
+      description: "Lists the member's active long-term memories and any pending memory suggestions awaiting approval.",
+      deferLoading: true,
+      inputSchema: z.object({}),
+      execute: async () => {
+        const [active, pending] = await Promise.all([listMemories(ctx, "active"), listMemories(ctx, "pending")]);
+        return {
+          active: active.map((m) => ({ memoryId: m.id, category: m.category, content: m.content })),
+          pending: pending.map((m) => ({ memoryId: m.id, category: m.category, content: m.content, reason: m.reason })),
+        };
+      },
+    }),
+
+    forget_memory: tool({
+      description: "Deletes a long-term memory when the member asks to forget or remove it.",
+      deferLoading: true,
+      inputSchema: z.object({ memoryId: z.uuid() }),
+      execute: async ({ memoryId }) => {
+        await deleteMemory(ctx, memoryId);
+        return { deleted: true, memoryId };
       },
     }),
 

@@ -126,4 +126,33 @@ describe("assistant tools", () => {
     const listed = await run(tools.list_journal_entries, {});
     expect(listed.summary).toMatchObject({ total: 1 });
   });
+
+  it("saves explicit memories immediately and keeps AI suggestions pending until confirmed", async () => {
+    const tools = buildTools(ws(), sources);
+    const explicit = await run(tools.save_memory, {
+      content: "هیچ‌وقت روی صف خرید روز سوم وارد نمی‌شوم.",
+      category: "strategy",
+    });
+    expect(explicit).toMatchObject({ status: "active" });
+
+    const suggested = await run(tools.suggest_memory, {
+      content: "بیشتر روی صندوق‌های طلا و فلزات تمرکز دارد.",
+      category: "preference",
+      reason: "بر اساس پرسش‌های کاربر",
+    });
+    expect(suggested).toMatchObject({ status: "pending", memoryId: expect.any(String) });
+
+    const confirmed = await run(tools.confirm_memory, {
+      memoryId: suggested.memoryId,
+      decision: "approve",
+    });
+    expect(confirmed).toMatchObject({ status: "active" });
+
+    const all = await run(tools.list_memories, {});
+    expect(all.active).toHaveLength(2);
+    expect(all.pending).toHaveLength(0);
+
+    await run(tools.forget_memory, { memoryId: suggested.memoryId });
+    expect((await run(tools.list_memories, {})).active).toHaveLength(1);
+  });
 });

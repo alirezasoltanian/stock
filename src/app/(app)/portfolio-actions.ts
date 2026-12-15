@@ -23,7 +23,7 @@ import {
   setPortfolioAccounts,
 } from "@/lib/portfolio/service";
 
-export type ActionResult = { ok: true } | { ok: false; error: string };
+export type ActionResult<T extends Record<string, unknown> = Record<string, never>> = ({ ok: true } & T) | { ok: false; error: string };
 
 const problemMessages: Record<LedgerProblemCode, string> = {
   insufficient_quantity: "تعداد فروش از موجودی این حساب بیشتر است.",
@@ -32,11 +32,14 @@ const problemMessages: Record<LedgerProblemCode, string> = {
   cannot_reverse_reversal: "نمی‌شود یک برگشت را دوباره برگرداند.",
 };
 
-async function run(work: () => Promise<void>, paths: string[] = ["/portfolios", "/dashboard"]): Promise<ActionResult> {
+async function run<T extends Record<string, unknown> = Record<string, never>>(
+  work: () => Promise<T | void>,
+  paths: string[] = ["/portfolios", "/dashboard"],
+): Promise<ActionResult<T>> {
   try {
-    await work();
+    const data = await work();
     for (const path of paths) revalidatePath(path, "layout");
-    return { ok: true };
+    return { ok: true, ...data } as ActionResult<T>;
   } catch (error) {
     if (error instanceof LedgerRejectedError) {
       return { ok: false, error: error.problems.map((problem) => problemMessages[problem.code]).join(" ") };
@@ -64,11 +67,15 @@ export async function createHolderAction(input: { name: string }) {
   });
 }
 
-export async function createAccountAction(input: { holderId: string; brokerName: string; label?: string }) {
-  return run(async () => {
+export async function createAccountAction(input: { holderId?: string; holderName?: string; brokerName: string; label?: string }) {
+  return run<{ accountId: string }>(async () => {
     const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const holderId = input.holderId
+      ? uuid.parse(input.holderId)
+      : (await createHolder(ctx, name.parse(input.holderName))).id;
     const broker = await createBroker(ctx, name.parse(input.brokerName));
-    await createAccount(ctx, { holderId: uuid.parse(input.holderId), brokerId: broker.id, label: input.label });
+    const account = await createAccount(ctx, { holderId, brokerId: broker.id, label: input.label });
+    return { accountId: account.id };
   });
 }
 

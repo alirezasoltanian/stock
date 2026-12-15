@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { decideMemoryAction } from "@/app/(app)/assistant/actions";
 import { VoiceInput } from "@/components/assistant/voice-input";
 import { useAppActions } from "@/components/assistant/app-actions";
 import { Button } from "@/components/ui/button";
@@ -58,6 +59,11 @@ const TOOL_TITLES: Record<string, string> = {
   check_trade_rules: "بررسی قواعد شخصی",
   list_journal_entries: "خواندن ژورنال تصمیم",
   create_journal_entry: "ثبت در ژورنال تصمیم",
+  save_memory: "ذخیره در حافظهٔ دستیار",
+  suggest_memory: "پیشنهاد ذخیره در حافظه",
+  confirm_memory: "تأیید یا رد حافظه",
+  list_memories: "خواندن حافظهٔ دستیار",
+  forget_memory: "حذف از حافظهٔ دستیار",
   instrument_quote: "قیمت نماد",
   instrument_history: "تاریخچه‌ی قیمت",
   index_history: "تاریخچه‌ی شاخص",
@@ -137,6 +143,46 @@ function AppActionOutput({ output, run }: { output: AppActionResult; run: RunApp
   );
 }
 
+function MemorySuggestionCard({ memoryId, content, reason }: { memoryId: string; content: string; reason?: string }) {
+  const [state, setState] = useState<"pending" | "approved" | "dismissed">("pending");
+  const [working, setWorking] = useState(false);
+
+  async function decide(decision: "approve" | "dismiss") {
+    if (working || state !== "pending") return;
+    setWorking(true);
+    try {
+      const result = await decideMemoryAction({ memoryId, decision });
+      if (!result.ok) return void toast.error(result.error);
+      setState(decision === "approve" ? "approved" : "dismissed");
+      toast.success(decision === "approve" ? "در حافظهٔ دستیار ذخیره شد." : "پیشنهاد حافظه رد شد.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-2 rounded-lg border p-3 text-sm">
+      <div className="font-medium">پیشنهاد ذخیره در حافظهٔ بلندمدت</div>
+      <p>{content}</p>
+      {reason && <p className="text-xs text-muted-foreground">{reason}</p>}
+      {state === "pending" ? (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" disabled={working} onClick={() => void decide("approve")}>
+            ذخیره در حافظه
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => void decide("dismiss")}>
+            نادیده بگیر
+          </Button>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {state === "approved" ? "تأیید و در حافظهٔ فعال ذخیره شد." : "رد شد و در حافظه ذخیره نشد."}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ToolLine({ part, running, run }: { part: ToolPart; running: boolean; run: RunAppAction | null }) {
   const name = toolName(part);
   const title = TOOL_TITLES[name] ?? name;
@@ -145,6 +191,16 @@ function ToolLine({ part, running, run }: { part: ToolPart; running: boolean; ru
   if (name === appActionName && output) {
     const parsed = appActionResult.safeParse(output);
     if (parsed.success) return <AppActionOutput output={parsed.data} run={run} />;
+  }
+
+  if (output && name === "suggest_memory" && output.status === "pending" && typeof output.memoryId === "string" && typeof output.content === "string") {
+    return (
+      <MemorySuggestionCard
+        memoryId={output.memoryId}
+        content={output.content}
+        reason={typeof output.reason === "string" ? output.reason : undefined}
+      />
+    );
   }
 
   if (output && (name === "import_portfolio_file" || name === "propose_trades") && typeof output.link === "string") {

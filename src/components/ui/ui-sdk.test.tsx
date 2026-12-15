@@ -3,12 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { MemoryPanel } from "@/components/assistant/memory-panel";
 import { TradeScreenshotDialog } from "@/components/import/import-card";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
 import { NewDecisionDialog, ReviewDecisionDialog } from "@/components/journal/journal-dialogs";
 import { RulesPanel } from "@/components/journal/rules-panel";
 import { OptionSelect } from "@/components/option-select";
+import { NewAccountDialog } from "@/components/portfolio/account-dialogs";
 import { InstrumentPicker } from "@/components/portfolio/instrument-picker";
 
 vi.mock("next/navigation", () => ({
@@ -26,6 +29,17 @@ vi.mock("@/app/(app)/journal-actions", () => ({
   installRulePresetsAction: vi.fn(),
   togglePersonalRuleAction: vi.fn(),
   deletePersonalRuleAction: vi.fn(),
+}));
+vi.mock("@/app/(app)/assistant/actions", () => ({
+  addMemoryAction: vi.fn(),
+  decideMemoryAction: vi.fn(),
+  deleteMemoryAction: vi.fn(),
+}));
+vi.mock("@/app/(app)/portfolio-actions", () => ({
+  createAccountAction: vi.fn(),
+  createHolderAction: vi.fn(),
+  createPortfolioAction: vi.fn(),
+  setPortfolioAccountsAction: vi.fn(),
 }));
 
 describe("shared UI SDK controls", () => {
@@ -117,5 +131,73 @@ describe("shared UI SDK controls", () => {
     expect(markup).toContain("بازبینی پس از نتیجه");
     expect(markup).toContain("افزودن قواعد استاندارد پیشنهادی");
     expect(markup).toContain('aria-label="فعال بودن سقف ۲۰٪ برای هر نماد"');
+  });
+
+  it("renders memory panel with pending suggestions and active memories", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <MemoryPanel
+          editable
+          pending={[
+            {
+              id: "m1",
+              category: "preference",
+              source: "suggested",
+              content: "فقط سهام با نقدشوندگی بالا",
+              reason: "در گفتگو اشاره شد",
+            },
+          ]}
+          active={[
+            {
+              id: "m2",
+              category: "strategy",
+              source: "explicit",
+              content: "ورود پله‌ای در ۳ مرحله",
+              reason: null,
+            },
+          ]}
+        />
+      </div>,
+    );
+
+    expect(markup).toContain("در انتظار تأیید شما");
+    expect(markup).toContain("فقط سهام با نقدشوندگی بالا");
+    expect(markup).toContain("ورود پله‌ای در ۳ مرحله");
+    expect(markup).toContain("افزودن نکته به حافظه");
+  });
+
+  it("keeps top-layer popovers inside Field excluded from full-width child stretching", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <Field>
+          <FieldLabel>افق زمانی</FieldLabel>
+          <OptionSelect
+            aria-label="افق زمانی"
+            value="swing"
+            options={[{ value: "swing", label: "میان‌مدت (چند هفته)" }]}
+            onValueChange={vi.fn()}
+          />
+        </Field>
+        <Field orientation="responsive">
+          <FieldLabel>نماد</FieldLabel>
+          <InstrumentPicker value={null} onChange={vi.fn()} />
+        </Field>
+      </div>,
+    );
+
+    expect(markup).toContain(":not([popover])");
+    expect(markup).not.toContain("*:w-full");
+  });
+
+  it("allows opening NewAccountDialog directly even before any holder exists", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <NewAccountDialog holders={[]} brokers={[]} triggerLabel="ثبت حساب" redirectToAccount />
+      </div>,
+    );
+
+    expect(markup).toContain("ثبت حساب");
+    expect(markup).not.toMatch(/\sdisabled(?:=|>|\s)/);
+    expect(markup).not.toContain('aria-disabled="true"');
   });
 });

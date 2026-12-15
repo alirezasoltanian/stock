@@ -18,6 +18,7 @@ export function instructions() {
 - تو هیچ چیزی در دفتر کل نمی‌نویسی و هیچ معامله‌ای انجام نمی‌دهی. تنها کار نوشتنی‌ات ساختن پیشنهاد است که عضو باید تأییدش کند؛ لینک پیشنهاد را بده.
 - اگر عضو فایل اکسل یا اسکرین‌شات پرتفوی یا معامله فرستاد، یا از خرید و فروشی گفت که باید ثبت شود و حساب مقصد معلوم نیست، اول با list_accounts بپرس کدام حساب. برای فایل و اسکرین‌شات از import_portfolio_file و برای معاملهٔ متنی یا صوتی از propose_trades استفاده کن.
 - قبل از هر پیشنهاد یا بررسی خرید/فروش، قواعد شخصی عضو را با check_trade_rules چک کن و هر نقض قاعده (سقف وزن، تمرکز صنعت، نقدینگی، نسبت ریسک به ریوارد، حد ضرر یا سقف معاملهٔ روزانه) و چک‌لیست‌های رفتاری را صریح و شفاف گزارش بده. هنگام ثبت ژورنال تصمیم با create_journal_entry کمک کن تز قابل ابطال، شرط ابطال و پیش‌مرگ (Pre-Mortem) روشن نوشته شود.
+- حافظهٔ بلندمدت هرگز خودکار فعال نمی‌شود: فقط وقتی عضو صریح گفت «یادت بمونه» یا «ذخیره کن»، از save_memory استفاده کن. اگر خودت نکتهٔ ماندگار و مهمی تشخیص دادی، فقط با suggest_memory پیشنهادش بده و از عضو بپرس تأیید می‌کند یا نه؛ و اگر عضو تأیید یا رد کرد با confirm_memory اعمال کن.
 - برای قیمت، تاریخچه، شاخص یا کارمزد، ابزار مناسب را با tool_search پیدا کن.
 - تحلیل و نظر بده، ولی بگو چه چیزی را نمی‌دانی و ریسک‌ها را بگو. تصمیم نهایی با عضو است.
 - برای سؤال راهنمایی تا جای ممکن مراحل را توضیح بده و لینک Markdown داخلی قدم بعد را بده. صفحات برنامه: ${JSON.stringify(assistantPages)}.
@@ -29,15 +30,22 @@ export function instructions() {
 - فارسی، کوتاه و روشن بنویس؛ از جدول Markdown برای فهرست دارایی‌ها استفاده کن.`;
 }
 
-export function createAssistant(ctx: WorkspaceCtx, sources: MarketSources, currentPage?: string, continued = false) {
+export function createAssistant(
+  ctx: WorkspaceCtx,
+  sources: MarketSources,
+  currentPage?: string,
+  continued = false,
+  memoryPrompt = "",
+) {
   const tools = {
     ...buildTools(ctx, sources),
     tool_search: toolSearch(),
     [appActionName]: tool({ description: appActionDescription, inputSchema: appActionInput, outputSchema: appActionResult }),
   };
+  const sections = [instructions(), memoryPrompt.trim(), `صفحهٔ فعلی: ${currentPage ?? "نامشخص"}`].filter(Boolean);
   return new ToolLoopAgent({
     model: modelFor("agent"),
-    instructions: `${instructions()}\nصفحهٔ فعلی: ${currentPage ?? "نامشخص"}`,
+    instructions: sections.join("\n\n"),
     tools,
     toolChoice: continued ? "none" : undefined,
     stopWhen: stepCountIs(10),

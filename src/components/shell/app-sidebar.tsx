@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
-import { ChartCandlestickIcon } from "lucide-react";
+import { ChartCandlestickIcon, LoaderIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -21,6 +21,12 @@ import { formatNumberFa } from "@/lib/format";
 
 import { navItems } from "./nav";
 import { UserMenu } from "./user-menu";
+
+function NavPendingIndicator() {
+  const { pending } = useLinkStatus();
+  if (!pending) return null;
+  return <LoaderIcon aria-hidden="true" className="ms-auto size-3.5 shrink-0 animate-spin text-muted-foreground" />;
+}
 
 export function AppSidebar({
   workspaceName,
@@ -74,6 +80,7 @@ export function AppSidebar({
                     >
                       <item.icon />
                       <span>{item.title}</span>
+                      <NavPendingIndicator />
                     </SidebarMenuButton>
                   )}
                   {item.href === "/proposals" && pendingProposals > 0 && (

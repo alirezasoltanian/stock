@@ -9,12 +9,15 @@ import type { ActionResult } from "@/app/(app)/portfolio-actions";
 export function useAction() {
   const [pending, startTransition] = useTransition();
 
-  const execute = (action: () => Promise<ActionResult>, { success, onDone }: { success: string; onDone?: () => void }) =>
+  const execute = <T extends ActionResult<Record<string, unknown>>>(
+    action: () => Promise<T>,
+    { success, onDone }: { success: string; onDone?: (result: Extract<T, { ok: true }>) => void },
+  ) =>
     startTransition(async () => {
       const result = await action();
       if (result.ok) {
         toast.success(success);
-        onDone?.();
+        onDone?.(result as Extract<T, { ok: true }>);
       } else {
         toast.error(result.error);
       }

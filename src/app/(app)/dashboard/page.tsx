@@ -2,19 +2,20 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AlertTriangleIcon, BriefcaseBusinessIcon, GiftIcon } from "lucide-react";
 
+import { NewAccountDialog } from "@/components/portfolio/account-dialogs";
 import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { PerformanceChart } from "@/components/portfolio/performance-chart";
 import { ScopeSelect } from "@/components/portfolio/scope-select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { formatJalali, formatNumberFa, formatPercent, formatToman } from "@/lib/format";
 import { liveSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
-import { listAccounts, listPortfolios } from "@/lib/portfolio/service";
+import { listAccounts, listBrokers, listHolders, listPortfolios } from "@/lib/portfolio/service";
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
 
 export const metadata: Metadata = { title: "داشبورد" };
@@ -33,10 +34,12 @@ function ReturnStat({ label, value }: { label: string; value: number | null }) {
 }
 
 export default async function DashboardPage({ searchParams }: { searchParams: Promise<{ portfolio?: string }> }) {
-  const { ctx } = await workspaceCtx();
+  const { ctx, workspace } = await workspaceCtx();
   const [accounts, portfolios, params] = await Promise.all([listAccounts(ctx), listPortfolios(ctx), searchParams]);
 
   if (accounts.length === 0) {
+    const canWrite = roleCan(workspace.role, { portfolio: ["write"] });
+    const [holders, brokers] = canWrite ? await Promise.all([listHolders(ctx), listBrokers(ctx)]) : [[], []];
     return (
       <Empty className="border border-dashed" data-dashboard-scope="">
         <EmptyHeader>
@@ -46,23 +49,27 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           <EmptyTitle>هنوز حسابی ثبت نشده</EmptyTitle>
           <EmptyDescription>حساب کارگزاری و تراز افتتاحیه‌اش را ثبت کنید تا ارزش و بازده اینجا دیده شود.</EmptyDescription>
         </EmptyHeader>
-        <EmptyContent>
-          <Link href="/portfolios" className={buttonVariants()}>
-            ثبت حساب
-          </Link>
-        </EmptyContent>
+        {canWrite && (
+          <EmptyContent>
+            <NewAccountDialog holders={holders} brokers={brokers.map((broker) => broker.name)} triggerLabel="ثبت حساب" redirectToAccount />
+          </EmptyContent>
+        )}
       </Empty>
     );
   }
 
   const selected = portfolios.find((portfolio) => portfolio.id === params.portfolio);
   const accountIds = selected ? selected.accountIds : accounts.map((account) => account.id);
-  const overview = await portfolioOverview(ctx, liveSources, accountIds);
-  const entitlements = await pendingEntitlementsWithValue(ctx, accountIds);
+  const [overview, entitlements, comparison] = await Promise.all([
+    portfolioOverview(ctx, liveSources, accountIds),
+    pendingEntitlementsWithValue(ctx, accountIds),
+    portfolios.length > 1
+      ? Promise.all(
+          portfolios.map(async (portfolio) => ({ portfolio, overview: await portfolioOverview(ctx, liveSources, portfolio.accountIds) })),
+        )
+      : Promise.resolve([]),
+  ]);
   const entitlementValue = entitlements.reduce((sum, item) => sum + (item.estimateRial ?? 0n), 0n);
-  const comparison = await Promise.all(
-    portfolios.map(async (portfolio) => ({ portfolio, overview: await portfolioOverview(ctx, liveSources, portfolio.accountIds) })),
-  );
 
   const { totals, series } = overview;
   const last = series.at(-1);
