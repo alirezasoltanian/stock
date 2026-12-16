@@ -22,5 +22,5 @@ export const navItems: NavItem[] = [
   { title: "دستیار", href: "/assistant", icon: BotIcon },
   { title: "پیشنهادها", href: "/proposals", icon: ClipboardCheckIcon },
   { title: "ژورنال و قواعد", href: "/journal", icon: BookOpenCheckIcon },
-  { title: "تنظیمات", href: "/settings", icon: SettingsIcon, comingInPhase: 4 },
+  { title: "تنظیمات", href: "/settings", icon: SettingsIcon },
 ];

@@ -5,10 +5,12 @@ import { createAssistant } from "@/lib/agent/agent";
 import { roleCan } from "@/lib/auth/permissions";
 import { forModel } from "@/lib/chat/attachments";
 import { createConversation, getConversation, listConversations, loadMessages, saveMessages } from "@/lib/chat/conversations";
+import { loadWorkspaceMcpTools } from "@/lib/connectors/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { decideMemory, loadActiveMemoryPrompt } from "@/lib/memory/service";
 import type { WorkspaceCtx } from "@/lib/portfolio/service";
 import { approveProposal, listProposals, rejectProposal } from "@/lib/proposals/service";
+import { buildSkillIndexPrompt } from "@/lib/skills/service";
 import { fileStorage } from "@/lib/storage";
 
 import type { BaleCallbackQuery, BaleClient, BaleInlineButton, BaleInlineKeyboard, BaleMessage, BaleUpdate } from "./client";
@@ -39,42 +41,51 @@ export async function runLiveBaleAssistant(
   deps: Pick<BaleHandlerDeps, "sources">,
   input: { ctx: WorkspaceCtx; transcript: UIMessage[]; inlineImages: Map<string, string> },
 ): Promise<AssistantTurnOutput> {
-  const memoryPrompt = await loadActiveMemoryPrompt(input.ctx);
-  const agent = createAssistant(input.ctx, deps.sources, "/bale", false, memoryPrompt);
-  const modelMessages = await convertToModelMessages(forModel(input.transcript, input.inlineImages));
-  const result = await agent.generate({ messages: modelMessages });
+  const [memoryPrompt, skillPrompt, mcp] = await Promise.all([
+    loadActiveMemoryPrompt(input.ctx),
+    buildSkillIndexPrompt(input.ctx),
+    loadWorkspaceMcpTools(input.ctx),
+  ]);
+  const extraPrompt = [memoryPrompt, skillPrompt].filter(Boolean).join("\n\n");
+  try {
+    const agent = createAssistant(input.ctx, deps.sources, "/bale", false, extraPrompt, mcp.tools);
+    const modelMessages = await convertToModelMessages(forModel(input.transcript, input.inlineImages));
+    const result = await agent.generate({ messages: modelMessages });
 
-  const proposals: AssistantTurnOutput["proposals"] = [];
-  const memorySuggestions: AssistantTurnOutput["memorySuggestions"] = [];
+    const proposals: AssistantTurnOutput["proposals"] = [];
+    const memorySuggestions: AssistantTurnOutput["memorySuggestions"] = [];
 
-  for (const step of result.steps) {
-    for (const toolResult of step.toolResults) {
-      const output = toolResult.output as Record<string, unknown> | null | undefined;
-      if (!output || typeof output !== "object") continue;
-      if (
-        (toolResult.toolName === "import_portfolio_file" || toolResult.toolName === "propose_trades") &&
-        typeof output.proposalId === "string" &&
-        typeof output.title === "string" &&
-        typeof output.link === "string"
-      ) {
-        proposals.push({ proposalId: output.proposalId, title: output.title, link: output.link });
-      }
-      if (
-        toolResult.toolName === "suggest_memory" &&
-        output.status === "pending" &&
-        typeof output.memoryId === "string" &&
-        typeof output.content === "string"
-      ) {
-        memorySuggestions.push({ memoryId: output.memoryId, content: output.content });
+    for (const step of result.steps) {
+      for (const toolResult of step.toolResults) {
+        const output = toolResult.output as Record<string, unknown> | null | undefined;
+        if (!output || typeof output !== "object") continue;
+        if (
+          (toolResult.toolName === "import_portfolio_file" || toolResult.toolName === "propose_trades") &&
+          typeof output.proposalId === "string" &&
+          typeof output.title === "string" &&
+          typeof output.link === "string"
+        ) {
+          proposals.push({ proposalId: output.proposalId, title: output.title, link: output.link });
+        }
+        if (
+          toolResult.toolName === "suggest_memory" &&
+          output.status === "pending" &&
+          typeof output.memoryId === "string" &&
+          typeof output.content === "string"
+        ) {
+          memorySuggestions.push({ memoryId: output.memoryId, content: output.content });
+        }
       }
     }
-  }
 
-  return {
-    text: result.text.trim() || "انجام شد.",
-    proposals,
-    memorySuggestions,
-  };
+    return {
+      text: result.text.trim() || "انجام شد.",
+      proposals,
+      memorySuggestions,
+    };
+  } finally {
+    await mcp.close();
+  }
 }
 
 function buildActionKeyboard(output: AssistantTurnOutput): BaleInlineKeyboard | undefined {

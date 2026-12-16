@@ -64,6 +64,8 @@ const TOOL_TITLES: Record<string, string> = {
   confirm_memory: "تأیید یا رد حافظه",
   list_memories: "خواندن حافظهٔ دستیار",
   forget_memory: "حذف از حافظهٔ دستیار",
+  codal_search: "جستجو در کدال",
+  load_skill: "بارگذاری اسکیل",
   instrument_quote: "قیمت نماد",
   instrument_history: "تاریخچه‌ی قیمت",
   index_history: "تاریخچه‌ی شاخص",

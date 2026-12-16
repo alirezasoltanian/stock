@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { instrument, organization } from "@/db/schema";
 import { createPersonalRule } from "@/lib/journal/service";
 import type { MarketSources } from "@/lib/market/sources";
+import { upsertSkill } from "@/lib/skills/service";
 import { createAccount, createBroker, createHolder, recordCashMove, recordOpeningBalance, recordTrade } from "@/lib/portfolio/service";
 import { createTestDb } from "@/test/db";
 
@@ -220,5 +221,23 @@ describe("assistant tools", () => {
 
     const searched = await run(tools.list_ledger_entries, { search: "رهن مغازه" });
     expect(searched.totalMatched).toBe(2);
+  });
+
+  it("loads inline workspace skills via load_skill and marks codal_search deferred", async () => {
+    await upsertSkill(ws(), {
+      name: "quick-codal",
+      description: "چک سریع کدال",
+      body: "اول codal_search را صدا بزن.",
+      allowedTools: ["codal_search"],
+      contextMode: "inline",
+    });
+    const tools = buildTools(ws(), sources);
+    expect(tools.codal_search.deferLoading).toBe(true);
+    const loaded = await run(tools.load_skill, { name: "quick-codal" });
+    expect(loaded).toMatchObject({
+      name: "quick-codal",
+      contextMode: "inline",
+      instructions: "اول codal_search را صدا بزن.",
+    });
   });
 });

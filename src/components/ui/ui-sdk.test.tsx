@@ -7,6 +7,8 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { BaleLinkCard } from "@/components/assistant/bale-link-card";
 import { MemoryPanel } from "@/components/assistant/memory-panel";
+import { ConnectorsPanel } from "@/components/settings/connectors-panel";
+import { SkillsPanel } from "@/components/settings/skills-panel";
 import { CashProposalReview } from "@/components/import/cash-proposal-review";
 import { TradeScreenshotDialog } from "@/components/import/import-card";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
@@ -39,6 +41,18 @@ vi.mock("@/app/(app)/assistant/actions", () => ({
   deleteMemoryAction: vi.fn(),
   generateBaleLinkCodeAction: vi.fn(),
   unlinkBaleAction: vi.fn(),
+}));
+vi.mock("@/app/(app)/settings-actions", () => ({
+  upsertSkillAction: vi.fn(),
+  importSkillAction: vi.fn(),
+  installSkillPresetsAction: vi.fn(),
+  toggleSkillAction: vi.fn(),
+  deleteSkillAction: vi.fn(),
+  createConnectorAction: vi.fn(),
+  testConnectorAction: vi.fn(),
+  toggleConnectorAction: vi.fn(),
+  updateConnectorPolicyAction: vi.fn(),
+  deleteConnectorAction: vi.fn(),
 }));
 vi.mock("@/app/(app)/portfolio-actions", () => ({
   createAccountAction: vi.fn(),
@@ -239,5 +253,58 @@ describe("shared UI SDK controls", () => {
     expect(linked).toContain("متصل");
     expect(linked).toContain("@investor");
     expect(linked).toContain("قطع اتصال");
+  });
+
+  it("renders settings SkillsPanel and ConnectorsPanel with presets and per-tool policies", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <SkillsPanel
+          editable
+          skills={[
+            {
+              id: "s1",
+              name: "skill-creator",
+              description: "اسکیل‌ساز",
+              body: "body",
+              version: 1,
+              disableModelInvocation: false,
+              userInvocable: true,
+              allowedTools: ["codal_search"],
+              modelRole: "agent",
+              argumentHint: null,
+              contextMode: "inline",
+              enabled: true,
+              updatedAt: new Date(),
+            },
+          ]}
+        />
+        <ConnectorsPanel
+          editable
+          connectors={[
+            {
+              id: "c1",
+              name: "بورس ایران",
+              slug: "iran_bourse",
+              transport: "http",
+              url: "http://iran-bourse-mcp:8000/mcp",
+              hasHeaders: true,
+              enabled: true,
+              defaultPolicy: "allow",
+              discoveredTools: [{ name: "get_codal", description: "گزارش کدال" }],
+              toolPolicies: {},
+              lastCheckedAt: null,
+              lastError: null,
+            },
+          ]}
+        />
+      </div>,
+    );
+
+    expect(markup).toContain("skill-creator");
+    expect(markup).toContain("ایمپورت SKILL.md");
+    expect(markup).toContain("iran-bourse-mcp");
+    expect(markup).toContain("mcpfarsi.ir");
+    expect(markup).toContain("رمزنگاری‌شده");
+    expect(markup).toContain('aria-label="اجازه ابزار get_codal"');
   });
 });

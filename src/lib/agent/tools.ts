@@ -3,11 +3,12 @@
  * the only write tool creates a proposal for the member to approve (ADR 0002).
  * Rial amounts are returned as integer strings; the assistant shows money in toman.
  */
-import { tool } from "ai";
+import { generateText, stepCountIs, tool, type Tool } from "ai";
 import { and, desc, eq, gte } from "drizzle-orm";
 import { z } from "zod";
 
 import { indexDaily, instrument } from "@/db/schema";
+import { modelFor } from "@/lib/ai/models";
 import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
 import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
@@ -22,14 +23,16 @@ import {
   journalDashboard,
   listPersonalRules,
 } from "@/lib/journal/service";
-import { decideMemory, deleteMemory, listMemories, saveMemory, suggestMemory } from "@/lib/memory/service";
+import { fetchCodalLetters } from "@/lib/market/codal";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
+import { decideMemory, deleteMemory, listMemories, saveMemory, suggestMemory } from "@/lib/memory/service";
 import { queryLedgerHistory } from "@/lib/portfolio/ledger-history";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { feeSchedule, listAccounts, listPortfolios, type WorkspaceCtx } from "@/lib/portfolio/service";
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
 import { createCashMoveProposal, createOpeningImportProposal, createTradeImportProposal, listProposals } from "@/lib/proposals/service";
+import { getSkillByName } from "@/lib/skills/service";
 import { fileStorage } from "@/lib/storage";
 
 const str = (value: bigint | null | undefined) => (value === null || value === undefined ? null : value.toString());
@@ -41,8 +44,8 @@ async function resolveOrThrow(sources: MarketSources, symbol: string) {
   return match;
 }
 
-export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
-  return {
+export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools: Record<string, Tool> = {}) {
+  const baseTools = {
     portfolio_overview: tool({
       description:
         "Current value, profit and loss, cash, holdings and returns versus the TEDPIX index and USDT, for all accounts or one named portfolio. Use this for any question about the member's own holdings.",
@@ -651,6 +654,59 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
           totalRial: str(side === "buy" ? valueRial + fees.feeRial : valueRial - fees.feeRial - fees.taxRial),
           known: fees.known,
         };
+      },
+    }),
+
+    codal_search: tool({
+      description:
+        "Searches recent corporate disclosures and reports published on Codal (codal.ir) for a Persian stock symbol (monthly sales, financial statements, AGMs, capital increases).",
+      deferLoading: true,
+      inputSchema: z.object({
+        symbol: z.string().describe("Persian ticker, e.g. فولاد"),
+        limit: z.number().int().min(1).max(20).default(8),
+      }),
+      execute: async ({ symbol, limit }) => {
+        const letters = (await fetchCodalLetters(symbol)).slice(0, limit);
+        return { symbol, count: letters.length, letters };
+      },
+    }),
+  };
+
+  return {
+    ...baseTools,
+    load_skill: tool({
+      description:
+        "Loads a workspace skill by name. Inline skills return their instructions into this conversation; fork skills run in an isolated context with only their allowed tools and return a concise summary.",
+      inputSchema: z.object({
+        name: z.string().describe("Skill slug from the active skills index"),
+        arguments: z.string().optional().describe("Optional context or target (e.g. symbol or portfolio name)"),
+      }),
+      execute: async ({ name, arguments: skillArgs }) => {
+        const skill = await getSkillByName(ctx, name);
+        if (!skill || !skill.enabled) return { error: `اسکیل فعالی به نام «${name}» پیدا نشد.` };
+        if (skill.contextMode === "inline") {
+          return {
+            name: skill.name,
+            version: skill.version,
+            contextMode: "inline",
+            allowedTools: skill.allowedTools,
+            instructions: skill.body,
+          };
+        }
+        const allAvailable: Record<string, Tool> = { ...baseTools, ...extraTools };
+        const allowedSet = new Set(skill.allowedTools);
+        const scopedTools: Record<string, Tool> = {};
+        for (const [toolName, t] of Object.entries(allAvailable)) {
+          if (allowedSet.size === 0 || allowedSet.has(toolName)) scopedTools[toolName] = t;
+        }
+        const { text } = await generateText({
+          model: modelFor(skill.modelRole ?? "agent"),
+          system: `تو در حال اجرای مستقل اسکیل «${skill.name}» برای دستیار بورس هستی. فقط از ابزارهای مجاز استفاده کن و هیچ عددی از حافظه نگو.\n\n${skill.body}`,
+          prompt: skillArgs?.trim() || `اسکیل «${skill.name}» را اجرا کن و خروجی ساختاریافتهٔ فارسی بده.`,
+          tools: scopedTools,
+          stopWhen: stepCountIs(6),
+        });
+        return { name: skill.name, version: skill.version, contextMode: "fork", result: text.trim() };
       },
     }),
   };

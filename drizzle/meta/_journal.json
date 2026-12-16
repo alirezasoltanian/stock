@@ -92,6 +92,13 @@
       "when": 1797416416743,
       "tag": "0012_cash_move_proposal",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797417794295,
+      "tag": "0013_skills_and_mcp_connectors",
+      "breakpoints": true
     }
   ]
 }

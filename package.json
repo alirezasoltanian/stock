@@ -22,6 +22,7 @@
     "dev:db": "tsx scripts/dev-db.ts"
   },
   "dependencies": {
+    "@ai-sdk/mcp": "^2.0.115",
     "@ai-sdk/openai-compatible": "^3.0.90",
     "@ai-sdk/react": "^4.0.174",
     "@aws-sdk/client-s3": "^3.1167.0",

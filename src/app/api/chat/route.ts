@@ -8,8 +8,10 @@ import { navigationCommand } from "@/lib/agent/navigation-command";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { fileKeyOf, forModel, storeAttachments } from "@/lib/chat/attachments";
 import { loadMessages, saveMessages } from "@/lib/chat/conversations";
+import { loadWorkspaceMcpTools } from "@/lib/connectors/service";
 import { liveSources } from "@/lib/market/sources";
 import { loadActiveMemoryPrompt } from "@/lib/memory/service";
+import { buildSkillIndexPrompt } from "@/lib/skills/service";
 import { fileStorage } from "@/lib/storage";
 
 export const maxDuration = 300;
@@ -145,18 +147,28 @@ export async function POST(request: Request) {
     });
   }
 
-  const memoryPrompt = await loadActiveMemoryPrompt(ctx);
+  const [memoryPrompt, skillPrompt, mcp] = await Promise.all([
+    loadActiveMemoryPrompt(ctx),
+    buildSkillIndexPrompt(ctx),
+    loadWorkspaceMcpTools(ctx),
+  ]);
+  const extraPrompt = [memoryPrompt, skillPrompt].filter(Boolean).join("\n\n");
 
   return createAgentUIStreamResponse({
-    agent: createAssistant(ctx, liveSources, currentPage, continued, memoryPrompt),
+    agent: createAssistant(ctx, liveSources, currentPage, continued, extraPrompt, mcp.tools),
     uiMessages: forModel(transcript, stored.inline),
     originalMessages: transcript as AssistantMessage[],
     generateMessageId: () => crypto.randomUUID(),
     abortSignal: request.signal,
     onEnd: async ({ responseMessage }) => {
-      await saveMessages(member, id, [responseMessage]);
+      try {
+        await saveMessages(member, id, [responseMessage]);
+      } finally {
+        await mcp.close();
+      }
     },
     onError: (error) => {
+      void mcp.close();
       console.error("[chat] model request failed", error instanceof Error ? error.name : "UnknownError");
       if (isGatewayAccessError(error)) return "سرور اجازهٔ اتصال به گیت‌وی دستیار را ندارد.";
       return "دستیار جواب نداد. دوباره امتحان کنید.";

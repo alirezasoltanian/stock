@@ -1,4 +1,4 @@
-import { stepCountIs, tool, ToolLoopAgent, toolSearch, type InferAgentUIMessage } from "ai";
+import { stepCountIs, tool, ToolLoopAgent, toolSearch, type InferAgentUIMessage, type Tool } from "ai";
 
 import { modelFor } from "@/lib/ai/models";
 import { formatJalali } from "@/lib/format";
@@ -36,14 +36,16 @@ export function createAssistant(
   sources: MarketSources,
   currentPage?: string,
   continued = false,
-  memoryPrompt = "",
+  extraPrompt = "",
+  extraTools: Record<string, Tool> = {},
 ) {
   const tools = {
-    ...buildTools(ctx, sources),
+    ...buildTools(ctx, sources, extraTools),
+    ...extraTools,
     tool_search: toolSearch(),
     [appActionName]: tool({ description: appActionDescription, inputSchema: appActionInput, outputSchema: appActionResult }),
   };
-  const sections = [instructions(), memoryPrompt.trim(), `صفحهٔ فعلی: ${currentPage ?? "نامشخص"}`].filter(Boolean);
+  const sections = [instructions(), extraPrompt.trim(), `صفحهٔ فعلی: ${currentPage ?? "نامشخص"}`].filter(Boolean);
   return new ToolLoopAgent({
     model: modelFor("agent"),
     instructions: sections.join("\n\n"),
