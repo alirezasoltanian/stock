@@ -5,6 +5,8 @@ import { z } from "zod";
 import { db } from "@/db";
 import { ledgerEntry } from "@/db/schema";
 import type { Db } from "@/db/types";
+import { createBaleClient } from "@/lib/bale/client";
+import { checkCodalAlerts, sendDueJournalReminders } from "@/lib/bale/notifications";
 import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
 import { expireProposals } from "@/lib/proposals/service";
@@ -70,6 +72,28 @@ export const jobs: JobDefinition[] = [
         const days = await backfillHistory(db, liveSources, insCode, from);
         console.log(`[worker] backfilled ${days} days for ${insCode} from ${from}`);
       }
+    },
+  },
+  {
+    name: "bale.journal-reminders",
+    cron: "30 8 * * *",
+    handler: async () => {
+      const token = process.env.BALE_BOT_TOKEN?.trim();
+      if (!token) return;
+      const bale = createBaleClient(token);
+      const sent = await sendDueJournalReminders(db, bale, { appBaseUrl: process.env.BETTER_AUTH_URL });
+      if (sent > 0) console.log(`[worker] sent ${sent} journal reminder(s) to Bale`);
+    },
+  },
+  {
+    name: "bale.codal-alerts",
+    cron: "*/20 8-19 * * 6,0,1,2,3",
+    handler: async () => {
+      const token = process.env.BALE_BOT_TOKEN?.trim();
+      if (!token) return;
+      const bale = createBaleClient(token);
+      const alerted = await checkCodalAlerts(db, bale);
+      if (alerted > 0) console.log(`[worker] sent ${alerted} Codal alert(s) to Bale`);
     },
   },
 ];

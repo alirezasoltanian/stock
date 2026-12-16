@@ -138,6 +138,7 @@ const cashSchema = z.object({
   kind: z.enum(["deposit", "withdrawal", "dividend"]),
   date: jalaliDate,
   amountRial: integer(1n),
+  strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
   note: z.string().trim().max(1000).optional(),
 });
 

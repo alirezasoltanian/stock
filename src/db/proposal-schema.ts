@@ -9,7 +9,7 @@ import { brokerageAccount, instrument, ledgerEntry } from "./portfolio-schema";
  * Only deterministic code applies an approved proposal.
  */
 export const proposalStatus = pgEnum("proposal_status", ["pending", "applied", "rejected", "expired", "failed"]);
-export const proposalKind = pgEnum("proposal_kind", ["opening_import", "trade_import"]);
+export const proposalKind = pgEnum("proposal_kind", ["opening_import", "trade_import", "cash_move"]);
 
 export const proposal = pgTable(
   "proposal",

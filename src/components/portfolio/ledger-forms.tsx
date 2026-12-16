@@ -222,6 +222,7 @@ export function CashDialog({ accountId, today }: { accountId: string; today: str
   const [kind, setKind] = useState<(typeof cashKinds)[number]["value"]>("deposit");
   const [date, setDate] = useState(today);
   const [amount, setAmount] = useState("");
+  const [tags, setTags] = useState("");
   const [note, setNote] = useState("");
   const { pending, execute } = useAction();
 
@@ -245,22 +246,42 @@ export function CashDialog({ accountId, today }: { accountId: string; today: str
             </Field>
           </div>
           <Field>
+            <FieldLabel htmlFor="cash-tags">تگ استراتژی / منبع</FieldLabel>
+            <Input id="cash-tags" value={tags} onChange={(event) => setTags(event.target.value)} placeholder="مثلاً رهن-مغازه، پس‌انداز" />
+            <FieldDescription>با یک تگ مشترک روی واریز و معاملاتش، وضعیت آن پول جداگانه قابل گزارش‌گیری است.</FieldDescription>
+          </Field>
+          <Field>
             <FieldLabel htmlFor="cash-note">یادداشت</FieldLabel>
-            <Input id="cash-note" value={note} onChange={(event) => setNote(event.target.value)} />
+            <Input id="cash-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="مثلاً پول رهن مغازه" />
           </Field>
         </FieldGroup>
         <DialogFooter>
           <Button
             disabled={pending || !amount}
             onClick={() =>
-              execute(() => recordCashAction({ accountId, kind, date, amountRial: amount, note: note || undefined }), {
-                success: "ثبت شد.",
-                onDone: () => {
-                  setAmount("");
-                  setNote("");
-                  setOpen(false);
+              execute(
+                () =>
+                  recordCashAction({
+                    accountId,
+                    kind,
+                    date,
+                    amountRial: amount,
+                    strategyTags: tags
+                      .split(/[،,]/)
+                      .map((tag) => tag.trim())
+                      .filter(Boolean),
+                    note: note || undefined,
+                  }),
+                {
+                  success: "ثبت شد.",
+                  onDone: () => {
+                    setAmount("");
+                    setTags("");
+                    setNote("");
+                    setOpen(false);
+                  },
                 },
-              })
+              )
             }
           >
             ثبت

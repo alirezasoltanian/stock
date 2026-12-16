@@ -4,18 +4,20 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { instrument, organization, proposal, user } from "@/db/schema";
 import { replay } from "@/lib/ledger/engine";
 import type { MarketSources } from "@/lib/market/sources";
-import { LedgerRejectedError, createAccount, createBroker, createHolder, loadEvents } from "@/lib/portfolio/service";
+import { LedgerRejectedError, createAccount, createBroker, createHolder, loadEntries, loadEvents } from "@/lib/portfolio/service";
 import { createTestDb } from "@/test/db";
 
 import { creditEntitlement, dismissEntitlement, listEntitlements } from "./entitlements";
 import {
   ProposalNotPendingError,
   approveProposal,
+  createCashMoveProposal,
   createOpeningImportProposal,
   createTradeImportProposal,
   expireProposals,
   getProposal,
   rejectProposal,
+  updateCashMove,
   updateOpeningImport,
   updateTradeImport,
 } from "./service";
@@ -302,5 +304,44 @@ describe("trade import proposals", () => {
     await expect(approveProposal(ws(), sources, id)).rejects.toThrow(LedgerRejectedError);
     expect(await loadEvents(ws(), [accountId])).toHaveLength(before.length);
     expect((await getProposal(ws(), id)).status).toBe("failed");
+  });
+});
+
+describe("cash move proposals", () => {
+  it("edits a pending cash move proposal and records included moves with tags and notes once", async () => {
+    const before = replay((await loadEvents(ws(), [accountId])).map((entry) => entry.event));
+    const { id } = await createCashMoveProposal(ws(), {
+      accountId,
+      source: "agent",
+      moves: [
+        { kind: "deposit", date: "2026-11-25", amountRial: 1_020_000_000n, strategyTags: ["رهن-مغازه"], note: "پول رهن مغازه" },
+        { kind: "withdrawal", date: "2026-11-25", amountRial: 50_000_000n, note: "اشتباه" },
+      ],
+    });
+    const pending = await getProposal(ws(), id);
+    expect(pending.kind).toBe("cash_move");
+    expect(pending.status).toBe("pending");
+
+    await updateCashMove(ws(), id, {
+      moves: [
+        { index: 0, note: "پول رهن مغازه - اصلاح‌شده" },
+        { index: 1, excluded: true },
+      ],
+    });
+
+    const results = await Promise.allSettled([approveProposal(ws(), sources, id), approveProposal(ws(), sources, id)]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")?.reason).toBeInstanceOf(ProposalNotPendingError);
+
+    const after = replay((await loadEvents(ws(), [accountId])).map((entry) => entry.event));
+    expect(after.cashRial).toBe(before.cashRial + 1_020_000_000n);
+    const entries = await loadEntries(ws(), [accountId]);
+    const deposit = entries.find((entry) => entry.kind === "deposit" && entry.amountRial === 1_020_000_000n);
+    expect(deposit).toMatchObject({
+      strategyTags: ["رهن-مغازه"],
+      note: "پول رهن مغازه - اصلاح‌شده",
+      source: "proposal",
+    });
+    expect((await getProposal(ws(), id)).status).toBe("applied");
   });
 });

@@ -73,7 +73,25 @@ export const tradeImportPayload = z.object({
 
 export type TradeImportPayload = z.output<typeof tradeImportPayload>;
 
+export const cashMoveItem = z.object({
+  kind: z.enum(["deposit", "withdrawal", "dividend"]),
+  date: isoDate,
+  amountRial: big,
+  strategyTags: z.array(z.string()).default([]),
+  note: z.string().default(""),
+  excluded: z.boolean().default(false),
+});
+
+export const cashMovePayload = z.object({
+  accountId: z.uuid(),
+  source: z.enum(["agent", "manual"]),
+  moves: z.array(cashMoveItem),
+  warnings: z.array(z.string()).default([]),
+});
+
+export type CashMovePayload = z.output<typeof cashMovePayload>;
+
 /** JSON-safe copy for the jsonb column. */
-export function serializePayload(payload: OpeningImportPayload | TradeImportPayload) {
+export function serializePayload(payload: OpeningImportPayload | TradeImportPayload | CashMovePayload) {
   return JSON.parse(JSON.stringify(payload, (_key, value) => (typeof value === "bigint" ? value.toString() : value)));
 }

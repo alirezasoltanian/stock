@@ -78,6 +78,20 @@
       "when": 1797213184729,
       "tag": "0010_agent_memory",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797358972072,
+      "tag": "0011_bale_and_codal",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797416416743,
+      "tag": "0012_cash_move_proposal",
+      "breakpoints": true
     }
   ]
 }

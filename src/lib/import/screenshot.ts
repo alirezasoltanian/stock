@@ -59,7 +59,7 @@ Rules:
 - If a row is cut off and its symbol is not fully visible, leave the whole row out and set rowsCutOff to true. Never guess a symbol.
 - For portfolio holdings pages: set pageKind to 'portfolio', fill rows, leave trades empty. A holding may show a second line labelled «جایزه» with its own quantity: put that quantity in pendingBonus, not in quantity. Columns: تعداد = quantity; قیمت سربه‌سر = break_even; میانگین خرید = average_buy; ارزش فعلی = value; مانده = cash balance; قدرت خرید is NOT cash.
 - For executed trades pages (معاملات انجام‌شده / گزارش معاملات / تاییدیه معامله / تاریخچه خرید و فروش): set pageKind to 'trades', fill trades, leave rows empty.
-- For order lists (سفارش‌ها / سفارش‌های امروز): set pageKind to 'orders', leave rows empty, and only include orders with executed volume (حجم انجام‌شده > 0) in trades, using the executed quantity (not ordered quantity). Skip cancelled or untouched open orders.
+- For order lists (سفارش‌ها / سفارش‌های امروز): set pageKind to 'orders', leave rows empty, and only include orders with executed volume (حجم انجام‌شده > 0) in trades, using the executed quantity (not ordered quantity). Skip cancelled or untouched open orders. In Iranian broker UIs (like Mofid Easy Trader), a single compact order row may omit the word خرید/فروش and indicate side by color: a green side bar or green price text means 'buy', and a red side bar or red price text means 'sell'; a label like "40,000 (100%)" means 40000 shares executed.
 - If the page is a watchlist (دیده‌بان) or blank order entry form, set pageKind accordingly and return empty rows and trades.`;
 
 export async function readScreenshot(image: Uint8Array, mediaType: string) {

@@ -169,6 +169,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                   <TableHead className="text-end">تعداد</TableHead>
                   <TableHead className="text-end">قیمت</TableHead>
                   <TableHead className="text-end">مبلغ / کارمزد</TableHead>
+                  <TableHead>یادداشت</TableHead>
                   <TableHead />
                 </TableRow>
               </TableHeader>
@@ -196,6 +197,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                           <span className="text-xs text-muted-foreground">کارمزد و مالیات {formatToman(entry.feeRial + entry.taxRial)}</span>
                         )}
                       </TableCell>
+                      <TableCell className="max-w-56 text-xs text-muted-foreground">{entry.note ?? ""}</TableCell>
                       <TableCell className="text-end">
                         {canWrite && entry.kind !== "reversal" && !isReversed && (
                           <ReverseEntryButton entryId={entry.id} description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`} />

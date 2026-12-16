@@ -25,10 +25,11 @@ import {
 import { decideMemory, deleteMemory, listMemories, saveMemory, suggestMemory } from "@/lib/memory/service";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
+import { queryLedgerHistory } from "@/lib/portfolio/ledger-history";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { feeSchedule, listAccounts, listPortfolios, type WorkspaceCtx } from "@/lib/portfolio/service";
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
-import { createOpeningImportProposal, createTradeImportProposal, listProposals } from "@/lib/proposals/service";
+import { createCashMoveProposal, createOpeningImportProposal, createTradeImportProposal, listProposals } from "@/lib/proposals/service";
 import { fileStorage } from "@/lib/storage";
 
 const str = (value: bigint | null | undefined) => (value === null || value === undefined ? null : value.toString());
@@ -123,8 +124,14 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
       inputSchema: z.object({
         accountId: z.string().describe("Account id from list_accounts"),
         fileKey: z.string().describe("The storage key shown in the attachment note of the member's message"),
+        strategyTags: z
+          .array(z.string().trim().min(1).max(40))
+          .max(10)
+          .optional()
+          .describe("Optional strategy tags to apply to extracted trades, e.g. ['رهن-مغازه']"),
+        note: z.string().trim().max(1000).optional().describe("Optional note to attach to extracted trades"),
       }),
-      execute: async ({ accountId, fileKey }) => {
+      execute: async ({ accountId, fileKey, strategyTags, note }) => {
         if (!fileKey.startsWith(`${ctx.organizationId}/`)) return { error: "این فایل متعلق به این فضای کاری نیست." };
         if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
         const bytes = await fileStorage().read(fileKey);
@@ -154,7 +161,11 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
             created = await createTradeImportProposal(ctx, sources, {
               accountId,
               source: "screenshot",
-              trades: parsed.trades,
+              trades: parsed.trades.map((trade) => ({
+                ...trade,
+                strategyTags: strategyTags ?? [],
+                note: note ?? "",
+              })),
               warnings: parsed.warnings,
               fileKey,
             });
@@ -246,6 +257,108 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources) {
           link: `/proposals/${created.id}`,
           ruleAlerts,
           note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+        };
+      },
+    }),
+
+    propose_cash_moves: tool({
+      description:
+        "Creates a PROPOSAL to record one or more cash movements (deposit, withdrawal, or dividend) in an account, with optional strategy tags (e.g. «رهن-مغازه» to track a funded budget across deposit and trades) and note. Nothing is written to the ledger until the member approves it on the proposal page.",
+      inputSchema: z.object({
+        accountId: z.string().describe("Account id from list_accounts"),
+        moves: z
+          .array(
+            z.object({
+              kind: z.enum(["deposit", "withdrawal", "dividend"]),
+              amountRial: z.number().int().positive().describe("Cash amount in rial (not toman; multiply toman by 10)"),
+              date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("ISO date YYYY-MM-DD; omit for today in Tehran"),
+              strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).optional().describe("Tags to link this cash move with related trades, e.g. ['رهن-مغازه']"),
+              note: z.string().trim().max(1000).optional().describe("Explanation or source of funds, e.g. پول رهن مغازه"),
+            }),
+          )
+          .min(1),
+      }),
+      execute: async ({ accountId, moves }) => {
+        if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
+        const today = tehranDate();
+        const created = await createCashMoveProposal(ctx, {
+          accountId,
+          source: "agent",
+          moves: moves.map((move) => ({
+            kind: move.kind,
+            date: move.date ?? today,
+            amountRial: BigInt(move.amountRial),
+            strategyTags: move.strategyTags ?? [],
+            note: move.note ?? "",
+          })),
+        });
+        return {
+          proposalId: created.id,
+          title: created.title,
+          link: `/proposals/${created.id}`,
+          note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+        };
+      },
+    }),
+
+    list_ledger_entries: tool({
+      description:
+        "Lists ledger entries (deposits, withdrawals, dividends, buys, sells, opening balances) with their notes and strategy tags, plus deterministic cash/position totals for the filtered slice. Use this to inspect past deposits, search notes (e.g. «رهن مغازه»), or report the status and remaining cash/P&L of a tagged budget.",
+      inputSchema: z.object({
+        accountId: z.string().optional().describe("Filter by one account id from list_accounts; omit for all accounts"),
+        tag: z.string().optional().describe("Exact strategy tag to filter and summarize, e.g. «رهن-مغازه»"),
+        kind: z
+          .enum(["opening_position", "opening_cash", "buy", "sell", "deposit", "withdrawal", "dividend", "bonus_issue"])
+          .optional(),
+        search: z.string().optional().describe("Search substring in notes, symbols or tags"),
+        limit: z.number().int().min(1).max(200).default(50),
+      }),
+      execute: async ({ accountId, tag, kind, search, limit }) => {
+        if (accountId && !(await listAccounts(ctx)).some((account) => account.id === accountId)) {
+          return { error: "این حساب پیدا نشد." };
+        }
+        const history = await queryLedgerHistory(ctx, sources, { accountId, tag, kind, search, limit });
+        return {
+          totalMatched: history.totalMatched,
+          summary: {
+            depositsRial: str(history.summary.depositsRial),
+            withdrawalsRial: str(history.summary.withdrawalsRial),
+            dividendsRial: str(history.summary.dividendsRial),
+            buysTotalRial: str(history.summary.buysTotalRial),
+            sellsNetRial: str(history.summary.sellsNetRial),
+            netCashRemainingRial: str(history.summary.netCashRemainingRial),
+            holdingsMarketValueRial: str(history.summary.holdingsMarketValueRial),
+            totalEstimatedValueRial: str(history.summary.totalEstimatedValueRial),
+            unpricedSymbols: history.summary.unpricedSymbols,
+          },
+          positions: history.positions.map((pos) => ({
+            symbol: pos.symbol,
+            boughtQuantity: str(pos.boughtQuantity),
+            soldQuantity: str(pos.soldQuantity),
+            netQuantity: str(pos.netQuantity),
+            totalBuyCostRial: str(pos.totalBuyCostRial),
+            totalSellProceedsRial: str(pos.totalSellProceedsRial),
+            latestCloseRial: str(pos.latestCloseRial),
+            latestCloseDate: pos.latestCloseDate,
+            estimatedMarketValueRial: str(pos.estimatedMarketValueRial),
+            estimatedPnlRial: str(pos.estimatedPnlRial),
+          })),
+          entries: history.entries.map((entry) => ({
+            id: entry.id,
+            account: entry.accountLabel,
+            date: entry.date,
+            dateJalali: entry.dateJalali,
+            kind: entry.kind,
+            symbol: entry.symbol,
+            quantity: str(entry.quantity),
+            priceRial: str(entry.priceRial),
+            amountRial: str(entry.amountRial),
+            feeRial: str(entry.feeRial),
+            taxRial: str(entry.taxRial),
+            strategyTags: entry.strategyTags,
+            note: entry.note,
+            source: entry.source,
+          })),
         };
       },
     }),

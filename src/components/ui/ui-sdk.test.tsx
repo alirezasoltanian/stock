@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { BaleLinkCard } from "@/components/assistant/bale-link-card";
 import { MemoryPanel } from "@/components/assistant/memory-panel";
+import { CashProposalReview } from "@/components/import/cash-proposal-review";
 import { TradeScreenshotDialog } from "@/components/import/import-card";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
 import { NewDecisionDialog, ReviewDecisionDialog } from "@/components/journal/journal-dialogs";
@@ -19,6 +21,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/app/(app)/import-actions", () => ({
   startImportAction: vi.fn(),
+  editCashMoveAction: vi.fn(),
   editTradeImportAction: vi.fn(),
   decideProposalAction: vi.fn(),
 }));
@@ -34,6 +37,8 @@ vi.mock("@/app/(app)/assistant/actions", () => ({
   addMemoryAction: vi.fn(),
   decideMemoryAction: vi.fn(),
   deleteMemoryAction: vi.fn(),
+  generateBaleLinkCodeAction: vi.fn(),
+  unlinkBaleAction: vi.fn(),
 }));
 vi.mock("@/app/(app)/portfolio-actions", () => ({
   createAccountAction: vi.fn(),
@@ -91,7 +96,22 @@ describe("shared UI SDK controls", () => {
               quantity: "500",
               priceRial: "5200",
               strategyTags: "نوسان‌گیری",
+              note: "خرید نمونه",
               checkWarning: null,
+              excluded: false,
+            },
+          ]}
+        />
+        <CashProposalReview
+          proposalId="00000000-0000-0000-0000-000000000003"
+          editable
+          moves={[
+            {
+              kind: "deposit",
+              date: "1405/09/25",
+              amountRial: "1020000000",
+              strategyTags: "رهن-مغازه",
+              note: "پول رهن مغازه",
               excluded: false,
             },
           ]}
@@ -103,6 +123,8 @@ describe("shared UI SDK controls", () => {
     expect(markup).toContain('aria-label="ثبت فولاد"');
     expect(markup).toContain('aria-label="قیمت ریالی فولاد"');
     expect(markup).toContain("تأیید و ثبت معامله‌ها");
+    expect(markup).toContain('aria-label="مبلغ ریالی ردیف 1"');
+    expect(markup).toContain("تأیید و ثبت در دفتر کل");
   });
 
   it("renders journal dialogs and personal rules controls with accessible Persian labels", () => {
@@ -199,5 +221,23 @@ describe("shared UI SDK controls", () => {
     expect(markup).toContain("ثبت حساب");
     expect(markup).not.toMatch(/\sdisabled(?:=|>|\s)/);
     expect(markup).not.toContain('aria-disabled="true"');
+  });
+
+  it("renders Bale linking card states cleanly in RTL", () => {
+    const unlinked = renderToStaticMarkup(
+      <div dir="rtl">
+        <BaleLinkCard linked={null} />
+      </div>,
+    );
+    expect(unlinked).toContain("ساخت کد اتصال یک‌بارمصرف");
+
+    const linked = renderToStaticMarkup(
+      <div dir="rtl">
+        <BaleLinkCard linked={{ baleUserId: "777", baleUsername: "investor" }} />
+      </div>,
+    );
+    expect(linked).toContain("متصل");
+    expect(linked).toContain("@investor");
+    expect(linked).toContain("قطع اتصال");
   });
 });

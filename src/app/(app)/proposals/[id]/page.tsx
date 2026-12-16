@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AlertTriangleIcon, GiftIcon, ShieldAlertIcon } from "lucide-react";
 
+import { CashProposalReview } from "@/components/import/cash-proposal-review";
 import { ProposalReview } from "@/components/import/proposal-review";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
 import { proposalStatusLabels as statusLabels } from "@/components/import/status";
@@ -73,6 +74,59 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
       )}
     </>
   );
+
+  if (item.kind === "cash_move") {
+    const included = item.payload.moves.filter((move) => !move.excluded);
+    const inflow = included.filter((move) => move.kind !== "withdrawal").reduce((sum, move) => sum + move.amountRial, 0n);
+    const outflow = included.filter((move) => move.kind === "withdrawal").reduce((sum, move) => sum + move.amountRial, 0n);
+
+    return (
+      <>
+        {header}
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardDescription>ردیف برای ثبت</CardDescription>
+              <CardTitle className="tabular-nums">{formatNumberFa(included.length)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardDescription>جمع واریز و سود نقدی</CardDescription>
+              <CardTitle className="tabular-nums">{formatToman(inflow)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardDescription>جمع برداشت</CardDescription>
+              <CardTitle className="tabular-nums">{formatToman(outflow)}</CardTitle>
+            </CardHeader>
+          </Card>
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>جابه‌جایی‌های نقد</CardTitle>
+            <CardDescription>قبل از تأیید می‌توانید مبلغ (به ریال)، تاریخ، تگ و یادداشت را ویرایش کنید.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CashProposalReview
+              proposalId={item.id}
+              editable={editable}
+              moves={item.payload.moves.map((move) => ({
+                kind: move.kind,
+                date: isoToJalali(move.date),
+                amountRial: move.amountRial.toString(),
+                strategyTags: move.strategyTags.join("، "),
+                note: move.note,
+                excluded: move.excluded,
+              }))}
+            />
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
 
   if (item.kind === "trade_import") {
     const included = item.payload.trades.filter((trade) => !trade.excluded);
@@ -182,6 +236,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
                 quantity: trade.quantity.toString(),
                 priceRial: trade.priceRial.toString(),
                 strategyTags: trade.strategyTags.join("، "),
+                note: trade.note,
                 checkWarning: trade.checkWarning,
                 excluded: trade.excluded,
               }))}

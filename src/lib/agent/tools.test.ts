@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { instrument, organization } from "@/db/schema";
 import { createPersonalRule } from "@/lib/journal/service";
 import type { MarketSources } from "@/lib/market/sources";
-import { createAccount, createBroker, createHolder, recordOpeningBalance } from "@/lib/portfolio/service";
+import { createAccount, createBroker, createHolder, recordCashMove, recordOpeningBalance, recordTrade } from "@/lib/portfolio/service";
 import { createTestDb } from "@/test/db";
 
 import { buildTools } from "./tools";
@@ -154,5 +154,71 @@ describe("assistant tools", () => {
 
     await run(tools.forget_memory, { memoryId: suggested.memoryId });
     expect((await run(tools.list_memories, {})).active).toHaveLength(1);
+  });
+
+  it("proposes cash moves with tags/notes and summarizes tagged ledger history", async () => {
+    const tools = buildTools(ws(), sources);
+    const proposed = await run(tools.propose_cash_moves, {
+      accountId,
+      moves: [{ kind: "deposit", amountRial: 1_020_000_000, date: "2026-11-12", strategyTags: ["رهن-مغازه"], note: "پول رهن مغازه" }],
+    });
+    expect(proposed).toMatchObject({
+      proposalId: expect.any(String),
+      link: expect.stringMatching(/^\/proposals\//),
+    });
+
+    const missing = await run(tools.propose_cash_moves, {
+      accountId: "00000000-0000-0000-0000-000000000000",
+      moves: [{ kind: "deposit", amountRial: 100_000 }],
+    });
+    expect(missing).toEqual({ error: "این حساب پیدا نشد." });
+
+    await recordCashMove(ws(), {
+      accountId,
+      kind: "deposit",
+      date: "2026-11-12",
+      amountRial: 1_020_000_000n,
+      strategyTags: ["رهن-مغازه"],
+      note: "پول رهن مغازه",
+    });
+    await recordTrade(ws(), {
+      accountId,
+      side: "buy",
+      insCode: FOLAD,
+      date: "2026-11-12",
+      quantity: 40_000n,
+      priceRial: 5_000n,
+      feeRial: 742_400n,
+      strategyTags: ["رهن-مغازه"],
+      note: "خرید از پول رهن مغازه",
+    });
+
+    const tagged = await run(tools.list_ledger_entries, { tag: "رهن-مغازه" });
+    expect(tagged).toMatchObject({
+      totalMatched: 2,
+      summary: {
+        depositsRial: "1020000000",
+        buysTotalRial: "200742400",
+        netCashRemainingRial: "819257600",
+        holdingsMarketValueRial: "200000000",
+        totalEstimatedValueRial: "1019257600",
+        unpricedSymbols: [],
+      },
+      positions: [
+        {
+          symbol: "فولاد",
+          boughtQuantity: "40000",
+          soldQuantity: "0",
+          netQuantity: "40000",
+          totalBuyCostRial: "200742400",
+          latestCloseRial: "5000",
+          estimatedMarketValueRial: "200000000",
+          estimatedPnlRial: "-742400",
+        },
+      ],
+    });
+
+    const searched = await run(tools.list_ledger_entries, { search: "رهن مغازه" });
+    expect(searched.totalMatched).toBe(2);
   });
 });

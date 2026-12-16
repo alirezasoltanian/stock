@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { BrainIcon, MessageSquarePlusIcon } from "lucide-react";
+import { BrainIcon, MessageSquarePlusIcon, SendIcon } from "lucide-react";
 
+import { BaleLinkCard } from "@/components/assistant/bale-link-card";
 import { MemoryPanel } from "@/components/assistant/memory-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { getLinkForMember } from "@/lib/bale/link";
 import { listConversations } from "@/lib/chat/conversations";
 import { tehranDate } from "@/lib/dates";
 import { formatJalali } from "@/lib/format";
@@ -20,10 +22,11 @@ export const metadata: Metadata = { title: "دستیار" };
 export default async function AssistantPage() {
   const { ctx, user, workspace } = await workspaceCtx({ portfolio: ["read"] });
   const editable = roleCan(workspace.role, { portfolio: ["write"] });
-  const [conversations, activeMemories, pendingMemories] = await Promise.all([
+  const [conversations, activeMemories, pendingMemories, baleLink] = await Promise.all([
     listConversations({ ...ctx, userId: user.id }),
     listMemories(ctx, "active"),
     listMemories(ctx, "pending"),
+    getLinkForMember({ ...ctx, userId: user.id }),
   ]);
 
   return (
@@ -54,6 +57,19 @@ export default async function AssistantPage() {
           </CardContent>
         </Card>
       )}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <SendIcon className="size-4" /> اتصال به بات بله
+          </CardTitle>
+          <CardDescription>
+            گفتگوهای مشترک با وب، ارسال متن/ویس/اسکرین‌شات/اکسل، تأیید پیشنهاد با دکمهٔ شیشه‌ای، هشدار کدال و یادآوری بازبینی ژورنال.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <BaleLinkCard linked={baleLink ? { baleUserId: baleLink.baleUserId, baleUsername: baleLink.baleUsername } : null} />
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

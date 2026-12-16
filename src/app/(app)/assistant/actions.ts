@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { createLinkCode, unlinkBale } from "@/lib/bale/link";
 import { createConversation } from "@/lib/chat/conversations";
 import { decideMemory, deleteMemory, saveMemory } from "@/lib/memory/service";
 
@@ -61,6 +62,29 @@ export async function deleteMemoryAction(input: { memoryId: string }): Promise<M
   try {
     const { ctx } = await workspaceCtx({ portfolio: ["write"] });
     await deleteMemory(ctx, z.uuid().parse(input.memoryId));
+    revalidatePath("/assistant");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function generateBaleLinkCodeAction(): Promise<
+  { ok: true; code: string; expiresAt: string } | { ok: false; error: string }
+> {
+  try {
+    const { ctx, user } = await workspaceCtx({ portfolio: ["read"] });
+    const issued = await createLinkCode({ ...ctx, userId: user.id });
+    return { ok: true, code: issued.code, expiresAt: issued.expiresAt.toISOString() };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function unlinkBaleAction(): Promise<MemoryActionResult> {
+  try {
+    const { ctx, user } = await workspaceCtx({ portfolio: ["read"] });
+    await unlinkBale({ ...ctx, userId: user.id });
     revalidatePath("/assistant");
     return { ok: true };
   } catch (error) {

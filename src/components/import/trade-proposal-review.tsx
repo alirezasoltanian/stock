@@ -26,6 +26,7 @@ export type ReviewTrade = {
   quantity: string;
   priceRial: string;
   strategyTags: string;
+  note: string;
   checkWarning: string | null;
   excluded: boolean;
 };
@@ -58,6 +59,7 @@ function TradeRow({
   const [qtyText, setQtyText] = useState(trade.quantity);
   const [priceText, setPriceText] = useState(trade.priceRial);
   const [tagsText, setTagsText] = useState(trade.strategyTags);
+  const [noteText, setNoteText] = useState(trade.note);
 
   return (
     <TableRow className={trade.excluded ? "opacity-50" : undefined}>
@@ -157,6 +159,16 @@ function TradeRow({
           onBlur={() => tagsText !== trade.strategyTags && onEdit({ index, strategyTags: tagsText })}
         />
       </TableCell>
+      <TableCell className="min-w-40">
+        <Input
+          aria-label={`یادداشت ${trade.symbol}`}
+          value={noteText}
+          disabled={!editable || pending}
+          placeholder="اختیاری"
+          onChange={(event) => setNoteText(event.target.value)}
+          onBlur={() => noteText !== trade.note && onEdit({ index, note: noteText })}
+        />
+      </TableCell>
     </TableRow>
   );
 }
@@ -196,6 +208,7 @@ export function TradeProposalReview({
             <TableHead className="text-end">تعداد</TableHead>
             <TableHead className="text-end">قیمت (ریال)</TableHead>
             <TableHead>تگ استراتژی</TableHead>
+            <TableHead>یادداشت</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

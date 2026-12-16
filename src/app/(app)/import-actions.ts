@@ -17,6 +17,7 @@ import {
   createOpeningImportProposal,
   createTradeImportProposal,
   rejectProposal,
+  updateCashMove,
   updateOpeningImport,
   updateTradeImport,
 } from "@/lib/proposals/service";
@@ -164,6 +165,49 @@ export async function editTradeImportAction(input: z.input<typeof editTradeSchem
                 .filter(Boolean),
         note: trade.note,
         excluded: trade.excluded,
+      })),
+    });
+    revalidatePath(`/proposals/${data.proposalId}`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+const editCashMoveSchema = z.object({
+  proposalId: z.uuid(),
+  moves: z.array(
+    z.object({
+      index: z.number().int().min(0),
+      kind: z.enum(["deposit", "withdrawal", "dividend"]).optional(),
+      date: formJalaliDate().optional(),
+      amountRial: z.string().optional(),
+      strategyTags: z.string().optional(),
+      note: z.string().max(1000).optional(),
+      excluded: z.boolean().optional(),
+    }),
+  ),
+});
+
+export async function editCashMoveAction(input: z.input<typeof editCashMoveSchema>): Promise<ActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ proposal: ["approve"] });
+    const data = editCashMoveSchema.parse(input);
+    await updateCashMove(ctx, data.proposalId, {
+      moves: data.moves.map((move) => ({
+        index: move.index,
+        kind: move.kind,
+        date: move.date,
+        amountRial: move.amountRial === undefined ? undefined : formInteger(1n).parse(move.amountRial),
+        strategyTags:
+          move.strategyTags === undefined
+            ? undefined
+            : move.strategyTags
+                .split(/[،,]/)
+                .map((tag) => tag.trim())
+                .filter(Boolean),
+        note: move.note,
+        excluded: move.excluded,
       })),
     });
     revalidatePath(`/proposals/${data.proposalId}`);

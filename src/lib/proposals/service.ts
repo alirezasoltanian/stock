@@ -2,18 +2,20 @@ import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
 
 import { entitlement, proposal } from "@/db/schema";
 import type { Db } from "@/db/types";
-import { formatNumberFa } from "@/lib/format";
+import { formatNumberFa, formatToman } from "@/lib/format";
 import {
+  cashMovePayload,
   openingImportPayload,
   serializePayload,
   tradeImportPayload,
+  type CashMovePayload,
   type OpeningImportPayload,
   type TradeImportPayload,
 } from "@/lib/import/payload";
 import { resolveSymbol } from "@/lib/import/resolve";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
-import { recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
+import { recordCashMove, recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
 
 const LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -230,6 +232,70 @@ export async function createTradeImportProposal(
   return row;
 }
 
+export type CashMoveRow = {
+  kind: "deposit" | "withdrawal" | "dividend";
+  date: string;
+  amountRial: bigint;
+  strategyTags?: string[];
+  note?: string;
+};
+
+const cashMoveKindLabels: Record<CashMoveRow["kind"], string> = {
+  deposit: "واریز",
+  withdrawal: "برداشت",
+  dividend: "سود نقدی",
+};
+
+/** Stores one or more cash movements (deposit, withdrawal, dividend) as a pending proposal. */
+export async function createCashMoveProposal(
+  ctx: WorkspaceCtx,
+  input: {
+    accountId: string;
+    source: CashMovePayload["source"];
+    moves: CashMoveRow[];
+    warnings?: string[];
+    now?: Date;
+  },
+) {
+  if (input.moves.length === 0) throw new Error("هیچ جابه‌جایی نقدی برای ثبت پیشنهاد وجود ندارد.");
+  for (const move of input.moves) {
+    if (move.amountRial <= 0n) throw new Error("مبلغ جابه‌جایی نقد باید بیشتر از صفر باشد.");
+  }
+  const now = input.now ?? new Date();
+  const payload: CashMovePayload = {
+    accountId: input.accountId,
+    source: input.source,
+    moves: input.moves.map((move) => ({
+      kind: move.kind,
+      date: move.date,
+      amountRial: move.amountRial,
+      strategyTags: move.strategyTags ?? [],
+      note: move.note ?? "",
+      excluded: false,
+    })),
+    warnings: input.warnings ?? [],
+  };
+  const title =
+    payload.moves.length === 1
+      ? `${cashMoveKindLabels[payload.moves[0].kind]} ${formatToman(payload.moves[0].amountRial)}`
+      : `ثبت ${formatNumberFa(payload.moves.length)} جابه‌جایی نقد`;
+
+  const [row] = await ctx.db
+    .insert(proposal)
+    .values({
+      organizationId: ctx.organizationId,
+      kind: "cash_move",
+      title,
+      payload: serializePayload(payload),
+      sourceFileKey: null,
+      createdBy: ctx.userId,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + LIFETIME_MS),
+    })
+    .returning();
+  return row;
+}
+
 export async function getProposal(ctx: WorkspaceCtx, id: string) {
   const [row] = await ctx.db
     .select()
@@ -238,6 +304,9 @@ export async function getProposal(ctx: WorkspaceCtx, id: string) {
   if (!row) throw new Error("Proposal not found in this workspace");
   if (row.kind === "trade_import") {
     return { ...row, kind: "trade_import" as const, payload: tradeImportPayload.parse(row.payload) };
+  }
+  if (row.kind === "cash_move") {
+    return { ...row, kind: "cash_move" as const, payload: cashMovePayload.parse(row.payload) };
   }
   return { ...row, kind: "opening_import" as const, payload: openingImportPayload.parse(row.payload) };
 }
@@ -344,6 +413,44 @@ export async function updateTradeImport(
   if (!row) throw new ProposalNotPendingError();
 }
 
+/** Edits a pending cash move proposal before approval: kind, date, amount, tags, note, or exclusion. */
+export async function updateCashMove(
+  ctx: WorkspaceCtx,
+  id: string,
+  patch: {
+    moves: {
+      index: number;
+      kind?: "deposit" | "withdrawal" | "dividend";
+      date?: string;
+      amountRial?: bigint;
+      strategyTags?: string[];
+      note?: string;
+      excluded?: boolean;
+    }[];
+  },
+) {
+  const current = await getProposal(ctx, id);
+  if (current.status !== "pending") throw new ProposalNotPendingError();
+  if (current.kind !== "cash_move") throw new Error("این پیشنهاد از نوع جابه‌جایی نقد نیست.");
+  const payload = { ...current.payload, moves: current.payload.moves.map((move) => ({ ...move })) };
+  for (const change of patch.moves) {
+    const move = payload.moves[change.index];
+    if (!move) continue;
+    if (change.excluded !== undefined) move.excluded = change.excluded;
+    if (change.kind) move.kind = change.kind;
+    if (change.date) move.date = change.date;
+    if (change.amountRial !== undefined && change.amountRial > 0n) move.amountRial = change.amountRial;
+    if (change.strategyTags !== undefined) move.strategyTags = change.strategyTags;
+    if (change.note !== undefined) move.note = change.note;
+  }
+  const [row] = await ctx.db
+    .update(proposal)
+    .set({ payload: serializePayload(payload) })
+    .where(and(eq(proposal.id, id), eq(proposal.organizationId, ctx.organizationId), eq(proposal.status, "pending")))
+    .returning({ id: proposal.id });
+  if (!row) throw new ProposalNotPendingError();
+}
+
 /**
  * Applies an approved proposal. The status change and every ledger write happen in one
  * transaction, so a proposal is applied at most once and a failure leaves no partial data.
@@ -351,6 +458,53 @@ export async function updateTradeImport(
 export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources, id: string, now = new Date()) {
   const current = await getProposal(ctx, id);
   if (current.status !== "pending" || current.expiresAt <= now) throw new ProposalNotPendingError();
+
+  if (current.kind === "cash_move") {
+    const { payload } = current;
+    const included = payload.moves.filter((move) => !move.excluded);
+    if (included.length === 0) throw new Error("هیچ جابه‌جایی نقدی برای ثبت انتخاب نشده است.");
+
+    try {
+      await ctx.db.transaction(async (tx) => {
+        const [claimed] = await tx
+          .update(proposal)
+          .set({ status: "applied", decidedBy: ctx.userId, decidedAt: now })
+          .where(
+            and(
+              eq(proposal.id, id),
+              eq(proposal.organizationId, ctx.organizationId),
+              eq(proposal.status, "pending"),
+              gt(proposal.expiresAt, now),
+            ),
+          )
+          .returning({ id: proposal.id });
+        if (!claimed) throw new ProposalNotPendingError();
+
+        const txCtx = { ...ctx, db: tx as unknown as Db };
+        const source = payload.source === "agent" ? "proposal" : "manual";
+        for (const move of included) {
+          await recordCashMove(txCtx, {
+            accountId: payload.accountId,
+            kind: move.kind,
+            date: move.date,
+            amountRial: move.amountRial,
+            strategyTags: move.strategyTags,
+            note: move.note || undefined,
+            source,
+          });
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof ProposalNotPendingError)) {
+        await ctx.db
+          .update(proposal)
+          .set({ status: "failed", decidedBy: ctx.userId, decidedAt: now, error: (error as Error).message })
+          .where(and(eq(proposal.id, id), eq(proposal.status, "pending")));
+      }
+      throw error;
+    }
+    return;
+  }
 
   if (current.kind === "trade_import") {
     const { payload } = current;

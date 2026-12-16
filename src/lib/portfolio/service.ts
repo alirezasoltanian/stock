@@ -324,10 +324,27 @@ export async function recordTrade(
 
 export async function recordCashMove(
   ctx: WorkspaceCtx,
-  input: { accountId: string; kind: "deposit" | "withdrawal" | "dividend"; date: string; amountRial: bigint; insCode?: string; note?: string },
+  input: {
+    accountId: string;
+    kind: "deposit" | "withdrawal" | "dividend";
+    date: string;
+    amountRial: bigint;
+    insCode?: string;
+    strategyTags?: string[];
+    note?: string;
+    source?: "manual" | "screenshot" | "proposal";
+  },
 ) {
   const [entry] = await recordEntries(ctx, input.accountId, [
-    { kind: input.kind, occurredOn: input.date, amountRial: input.amountRial, insCode: input.insCode ?? null, note: input.note ?? null },
+    {
+      kind: input.kind,
+      occurredOn: input.date,
+      amountRial: input.amountRial,
+      insCode: input.insCode ?? null,
+      strategyTags: input.strategyTags ?? [],
+      note: input.note ?? null,
+      source: input.source ?? "manual",
+    },
   ]);
   return entry;
 }
