@@ -11,8 +11,12 @@ import {
   portfolioAccount,
 } from "@/db/schema";
 import type { Db } from "@/db/types";
+import { attachEntryAllocationsInTx, type EntryAllocationInput } from "@/lib/capital/allocations";
 import { computeFees, type FeeRateRow } from "@/lib/fees/calculate";
-import { replay, type LedgerEvent, type LedgerProblem } from "@/lib/ledger/engine";
+import { replay, type LedgerProblem } from "@/lib/ledger/engine";
+import { rowToEvent, type LedgerEntryRow } from "@/lib/ledger/row";
+
+export { rowToEvent };
 
 export type WorkspaceCtx = { db: Db; organizationId: string; userId: string | null };
 
@@ -126,44 +130,7 @@ export async function listPortfolios(ctx: WorkspaceCtx) {
 
 // ---------- Ledger ----------
 
-type EntryRow = typeof ledgerEntry.$inferSelect;
-
-export function rowToEvent(row: EntryRow): LedgerEvent {
-  const base = { id: row.id };
-  switch (row.kind) {
-    case "opening_position":
-      return {
-        ...base,
-        kind: row.kind,
-        insCode: row.insCode!,
-        quantity: row.quantity!,
-        priceRial: row.priceRial!,
-        costRial: row.amountRial ?? undefined,
-      };
-    case "buy":
-      return { ...base, kind: row.kind, insCode: row.insCode!, quantity: row.quantity!, priceRial: row.priceRial!, feeRial: row.feeRial };
-    case "sell":
-      return {
-        ...base,
-        kind: row.kind,
-        insCode: row.insCode!,
-        quantity: row.quantity!,
-        priceRial: row.priceRial!,
-        feeRial: row.feeRial,
-        taxRial: row.taxRial,
-      };
-    case "bonus_issue":
-      return { ...base, kind: row.kind, insCode: row.insCode!, quantity: row.quantity! };
-    case "dividend":
-      return { ...base, kind: row.kind, insCode: row.insCode ?? undefined, amountRial: row.amountRial! };
-    case "opening_cash":
-    case "deposit":
-    case "withdrawal":
-      return { ...base, kind: row.kind, amountRial: row.amountRial! };
-    case "reversal":
-      return { ...base, kind: row.kind, reversesEntryId: row.reversesEntryId! };
-  }
-}
+type EntryRow = LedgerEntryRow;
 
 /** Ledger entries of the given accounts (only those in this workspace), in replay order. */
 export async function loadEntries(ctx: WorkspaceCtx, accountIds: string[]) {
@@ -287,6 +254,7 @@ export async function recordTrade(
     feeRial?: bigint;
     taxRial?: bigint;
     strategyTags?: string[];
+    allocations?: EntryAllocationInput[];
     note?: string;
     source?: "manual" | "screenshot" | "proposal";
   },
@@ -305,21 +273,26 @@ export async function recordTrade(
     taxRial ??= fees.taxRial;
   }
 
-  const [entry] = await recordEntries(ctx, input.accountId, [
-    {
-      kind: input.side,
-      occurredOn: input.date,
-      insCode: input.insCode,
-      quantity: input.quantity,
-      priceRial: input.priceRial,
-      feeRial,
-      taxRial,
-      strategyTags: input.strategyTags ?? [],
-      note: input.note ?? null,
-      source: input.source ?? "manual",
-    },
-  ]);
-  return entry;
+  return ctx.db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db;
+    const txCtx = { ...ctx, db: txDb };
+    const [entry] = await recordEntries(txCtx, input.accountId, [
+      {
+        kind: input.side,
+        occurredOn: input.date,
+        insCode: input.insCode,
+        quantity: input.quantity,
+        priceRial: input.priceRial,
+        feeRial,
+        taxRial,
+        strategyTags: input.strategyTags ?? [],
+        note: input.note ?? null,
+        source: input.source ?? "manual",
+      },
+    ]);
+    await attachEntryAllocationsInTx(txDb, ctx.organizationId, input.accountId, entry, input.allocations ?? []);
+    return entry;
+  });
 }
 
 export async function recordCashMove(
@@ -331,22 +304,31 @@ export async function recordCashMove(
     amountRial: bigint;
     insCode?: string;
     strategyTags?: string[];
+    allocations?: EntryAllocationInput[];
+    autoSplitByHoldings?: boolean;
     note?: string;
     source?: "manual" | "screenshot" | "proposal";
   },
 ) {
-  const [entry] = await recordEntries(ctx, input.accountId, [
-    {
-      kind: input.kind,
-      occurredOn: input.date,
-      amountRial: input.amountRial,
-      insCode: input.insCode ?? null,
-      strategyTags: input.strategyTags ?? [],
-      note: input.note ?? null,
-      source: input.source ?? "manual",
-    },
-  ]);
-  return entry;
+  return ctx.db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db;
+    const txCtx = { ...ctx, db: txDb };
+    const [entry] = await recordEntries(txCtx, input.accountId, [
+      {
+        kind: input.kind,
+        occurredOn: input.date,
+        amountRial: input.amountRial,
+        insCode: input.insCode ?? null,
+        strategyTags: input.strategyTags ?? [],
+        note: input.note ?? null,
+        source: input.source ?? "manual",
+      },
+    ]);
+    await attachEntryAllocationsInTx(txDb, ctx.organizationId, input.accountId, entry, input.allocations ?? [], {
+      autoSplitByHoldings: input.autoSplitByHoldings ?? (input.kind === "dividend" && Boolean(input.insCode)),
+    });
+    return entry;
+  });
 }
 
 export async function reverseEntry(ctx: WorkspaceCtx, entryId: string, note?: string) {
@@ -355,6 +337,36 @@ export async function reverseEntry(ctx: WorkspaceCtx, entryId: string, note?: st
     .from(ledgerEntry)
     .where(and(eq(ledgerEntry.id, entryId), eq(ledgerEntry.organizationId, ctx.organizationId)));
   if (!target) throw new Error("Entry not found in this workspace");
+
+  if (target.transferGroupId) {
+    const linked = await ctx.db
+      .select()
+      .from(ledgerEntry)
+      .where(and(eq(ledgerEntry.organizationId, ctx.organizationId), eq(ledgerEntry.transferGroupId, target.transferGroupId)));
+    const accountIds = [...new Set(linked.map((row) => row.accountId))].toSorted();
+    return ctx.db.transaction(async (tx) => {
+      const txDb = tx as unknown as Db;
+      const txCtx = { ...ctx, db: txDb };
+      for (const accId of accountIds) {
+        await tx
+          .select({ id: brokerageAccount.id })
+          .from(brokerageAccount)
+          .where(and(eq(brokerageAccount.id, accId), eq(brokerageAccount.organizationId, ctx.organizationId)))
+          .for("update");
+      }
+      // Reverse transfer_in before transfer_out so destination oversell checks fail cleanly if shares were already sold.
+      const ordered = linked.toSorted((a, b) => (a.kind === "transfer_in" ? -1 : b.kind === "transfer_in" ? 1 : 0));
+      let primary: typeof ledgerEntry.$inferSelect | undefined;
+      for (const row of ordered) {
+        const [rev] = await recordEntries(txCtx, row.accountId, [
+          { kind: "reversal", occurredOn: row.occurredOn, reversesEntryId: row.id, note: note ?? null },
+        ]);
+        if (row.id === target.id) primary = rev;
+      }
+      return primary!;
+    });
+  }
+
   const [entry] = await recordEntries(ctx, target.accountId, [
     { kind: "reversal", occurredOn: target.occurredOn, reversesEntryId: target.id, note: note ?? null },
   ]);

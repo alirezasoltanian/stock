@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 
 import { entitlement, instrument, priceDaily } from "@/db/schema";
 import type { Db } from "@/db/types";
+import { attachEntryAllocationsInTx } from "@/lib/capital/allocations";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { recordEntries, type WorkspaceCtx } from "@/lib/portfolio/service";
@@ -62,7 +63,8 @@ export async function creditEntitlement(ctx: WorkspaceCtx, sources: MarketSource
       .where(and(eq(entitlement.id, id), eq(entitlement.status, "pending")))
       .returning({ id: entitlement.id });
     if (!claimed) throw new Error("This entitlement is no longer pending");
-    const [entry] = await recordEntries({ ...ctx, db: tx as unknown as Db }, item.accountId, [
+    const txDb = tx as unknown as Db;
+    const [entry] = await recordEntries({ ...ctx, db: txDb }, item.accountId, [
       {
         kind: "bonus_issue",
         occurredOn: date,
@@ -71,6 +73,10 @@ export async function creditEntitlement(ctx: WorkspaceCtx, sources: MarketSource
         note: item.kind === "rights" ? "واریز حق تقدم" : "واریز سهام جایزه",
       },
     ]);
+    await attachEntryAllocationsInTx(txDb, ctx.organizationId, item.accountId, entry, [], {
+      autoSplitByHoldings: true,
+      autoSplitInsCode: item.insCode,
+    });
     await tx.update(entitlement).set({ ledgerEntryId: entry.id }).where(eq(entitlement.id, id));
   });
 }

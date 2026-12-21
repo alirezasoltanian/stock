@@ -33,7 +33,7 @@ function createS3Storage(): FileStorage {
 
   return {
     async put({ workspaceId, fileName, contentType, body }) {
-      const key = objectKeyFor({ workspaceId, fileName, id: randomUUID() });
+      const key = objectKeyFor({ workspaceId, fileName, contentType, id: randomUUID() });
       await client.send(
         new PutObjectCommand({ Bucket: env.bucket, Key: key, Body: body, ContentType: contentType }),
       );

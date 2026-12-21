@@ -1,5 +1,7 @@
 export * from "./auth-tables";
 export * from "./bale-schema";
+export * from "./capital-schema";
+export * from "./channels-schema";
 export * from "./chat-schema";
 export * from "./ext-schema";
 export * from "./journal-schema";

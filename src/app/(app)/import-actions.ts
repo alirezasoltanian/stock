@@ -138,6 +138,15 @@ const editTradeSchema = z.object({
       quantity: z.string().optional(),
       priceRial: z.string().optional(),
       strategyTags: z.string().optional(),
+      allocations: z
+        .array(
+          z.object({
+            capitalSourceId: z.uuid().nullable().optional(),
+            sourceName: z.string().max(80).optional(),
+            quantity: z.string(),
+          }),
+        )
+        .optional(),
       note: z.string().optional(),
       excluded: z.boolean().optional(),
     }),
@@ -163,6 +172,14 @@ export async function editTradeImportAction(input: z.input<typeof editTradeSchem
                 .split(/[،,]/)
                 .map((tag) => tag.trim())
                 .filter(Boolean),
+        allocations:
+          trade.allocations === undefined
+            ? undefined
+            : trade.allocations.map((slice) => ({
+                capitalSourceId: slice.capitalSourceId ?? null,
+                sourceName: slice.sourceName ?? "",
+                quantity: formInteger(1n).parse(slice.quantity),
+              })),
         note: trade.note,
         excluded: trade.excluded,
       })),
@@ -183,6 +200,15 @@ const editCashMoveSchema = z.object({
       date: formJalaliDate().optional(),
       amountRial: z.string().optional(),
       strategyTags: z.string().optional(),
+      allocations: z
+        .array(
+          z.object({
+            capitalSourceId: z.uuid().nullable().optional(),
+            sourceName: z.string().max(80).optional(),
+            amountRial: z.string(),
+          }),
+        )
+        .optional(),
       note: z.string().max(1000).optional(),
       excluded: z.boolean().optional(),
     }),
@@ -206,6 +232,14 @@ export async function editCashMoveAction(input: z.input<typeof editCashMoveSchem
                 .split(/[،,]/)
                 .map((tag) => tag.trim())
                 .filter(Boolean),
+        allocations:
+          move.allocations === undefined
+            ? undefined
+            : move.allocations.map((slice) => ({
+                capitalSourceId: slice.capitalSourceId ?? null,
+                sourceName: slice.sourceName ?? "",
+                amountRial: formInteger(1n).parse(slice.amountRial),
+              })),
         note: move.note,
         excluded: move.excluded,
       })),
@@ -223,7 +257,7 @@ export async function decideProposalAction(input: { proposalId: string; decision
     const id = z.uuid().parse(input.proposalId);
     if (input.decision === "approve") await approveProposal(ctx, liveSources, id);
     else await rejectProposal(ctx, id);
-    for (const path of ["/proposals", "/dashboard", "/portfolios"]) revalidatePath(path, "layout");
+    for (const path of ["/proposals", "/dashboard", "/portfolios", "/sources"]) revalidatePath(path, "layout");
     return { ok: true };
   } catch (error) {
     return failure(error);

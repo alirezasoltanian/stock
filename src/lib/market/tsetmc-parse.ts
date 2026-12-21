@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { dEvenToIso, jalaliToIso } from "@/lib/dates";
 
-export type Market = "tse" | "ifb" | "ime";
+export type Market = "tse" | "ifb" | "ime" | "irenex";
 export type InstrumentKind =
   | "stock"
   | "right"
@@ -31,6 +31,7 @@ export function normalizeFa(text: string | null | undefined) {
 function marketFromFlow(flow: number, symbol: string): Market | null {
   if (flow === 1) return "tse";
   if (flow === 2 || flow === 4) return "ifb";
+  if (flow === 6) return "irenex";
   if (flow === 7) return "ime";
   if (flow === 3) return symbol.startsWith("ه") ? "ifb" : "tse";
   return null;
@@ -76,18 +77,19 @@ const infoSchema = z.object({
 });
 
 function fundKind(description: string, market: Market): InstrumentKind {
-  if (market === "ime" || /طلا|کالا|سکه/.test(description)) return "etf_commodity";
+  if (market === "ime" || market === "irenex" || /طلا|کالا|سکه|انرژی/.test(description)) return "etf_commodity";
   if (/درآمد ثابت/.test(description)) return "etf_fixed_income";
   if (/مختلط/.test(description)) return "etf_mixed";
   return "etf_equity";
 }
 
-function kindFromYVal(yVal: string, contractSize: number, name: string): InstrumentKind | "fund" {
+function kindFromYVal(yVal: string, contractSize: number, name: string, sectorCode?: string | null): InstrumentKind | "fund" {
   if (["300", "303", "309", "313"].includes(yVal)) return "stock";
   if (["400", "403", "404"].includes(yVal)) return "right";
   if (["305", "380", "308"].includes(yVal)) return "fund";
   if (["311", "312", "320", "321"].includes(yVal) || (contractSize > 0 && name.startsWith("اختیار"))) return "option";
   if (["301", "306", "706", "208"].includes(yVal)) return "bond";
+  if (sectorCode === "68" || name.startsWith("صندوق")) return "fund";
   return "other";
 }
 
@@ -112,7 +114,7 @@ export function parseInstrumentInfo(raw: string): InstrumentInfo {
   const market = marketFromFlow(info.flow, symbol);
   if (!market) throw new Error(`Unsupported TSETMC market flow ${info.flow} for ${symbol}`);
 
-  const base = kindFromYVal(info.yVal, info.contractSize, name);
+  const base = kindFromYVal(info.yVal, info.contractSize, name, info.sector?.cSecVal?.trim() || null);
   const kind = base === "fund" ? fundKind(normalizeFa(info.faraDesc), market) : base;
 
   // Option names look like "اختیارخ اهرم-46000-1405/10/30".

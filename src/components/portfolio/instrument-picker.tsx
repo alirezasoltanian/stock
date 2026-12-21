@@ -16,7 +16,12 @@ import { cn } from "@/lib/utils";
 export type PickedInstrument = { insCode: string; symbol: string; name: string };
 type Result = PickedInstrument & { market: string };
 
-const marketLabel: Record<string, string> = { tse: "بورس", ifb: "فرابورس", ime: "بورس کالا" };
+const marketLabel: Record<string, string> = {
+  tse: "بورس",
+  ifb: "فرابورس",
+  ime: "بورس کالا",
+  irenex: "بورس انرژی",
+};
 const labelOf = (item: PickedInstrument) => `${item.symbol} — ${item.name}`;
 
 /** Searches TSETMC as you type; results come from the server, so the list is not filtered locally. */

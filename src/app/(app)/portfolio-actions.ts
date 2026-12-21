@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { CapitalAllocationError } from "@/lib/capital/allocations";
 import { tehranDate } from "@/lib/dates";
 import { sendJob } from "@/lib/jobs/send";
 import type { LedgerProblemCode } from "@/lib/ledger/engine";
@@ -34,7 +35,7 @@ const problemMessages: Record<LedgerProblemCode, string> = {
 
 async function run<T extends Record<string, unknown> = Record<string, never>>(
   work: () => Promise<T | void>,
-  paths: string[] = ["/portfolios", "/dashboard"],
+  paths: string[] = ["/portfolios", "/dashboard", "/sources"],
 ): Promise<ActionResult<T>> {
   try {
     const data = await work();
@@ -43,6 +44,9 @@ async function run<T extends Record<string, unknown> = Record<string, never>>(
   } catch (error) {
     if (error instanceof LedgerRejectedError) {
       return { ok: false, error: error.problems.map((problem) => problemMessages[problem.code]).join(" ") };
+    }
+    if (error instanceof CapitalAllocationError) {
+      return { ok: false, error: error.message };
     }
     if (error instanceof ForbiddenError || error instanceof z.ZodError) {
       return { ok: false, error: error instanceof z.ZodError ? "ورودی‌ها کامل یا درست نیستند." : error.message };
@@ -121,6 +125,7 @@ const tradeSchema = z.object({
   priceRial: integer(1n),
   feeRial: z.string().optional().transform((value) => (value?.trim() ? value : undefined)).pipe(integer().optional()),
   strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+  allocations: z.array(z.object({ capitalSourceId: uuid, quantity: integer(1n) })).default([]),
   note: z.string().trim().max(1000).optional(),
 });
 
@@ -138,7 +143,9 @@ const cashSchema = z.object({
   kind: z.enum(["deposit", "withdrawal", "dividend"]),
   date: jalaliDate,
   amountRial: integer(1n),
+  insCode: z.string().regex(/^\d+$/).optional(),
   strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+  allocations: z.array(z.object({ capitalSourceId: uuid, amountRial: integer(1n) })).default([]),
   note: z.string().trim().max(1000).optional(),
 });
 

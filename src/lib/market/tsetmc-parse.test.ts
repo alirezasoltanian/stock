@@ -33,6 +33,29 @@ describe("instrument search", () => {
     });
     expect(results.every((r) => typeof r.insCode === "string")).toBe(true);
   });
+
+  it("includes Iran Energy Exchange (flow 6) instruments such as سینرژی", () => {
+    const raw = JSON.stringify({
+      instrumentSearch: [
+        {
+          insCode: "45089143942380501",
+          lVal18AFC: "سينرژي",
+          lVal30: "صندوق سرمايه گذاري مبتني بر كالاي فارابي",
+          flow: 6,
+          lastDate: 20261220,
+        },
+      ],
+    });
+    expect(parseSearch(raw)).toEqual([
+      {
+        insCode: "45089143942380501",
+        symbol: "سینرژی",
+        name: "صندوق سرمایه گذاری مبتنی بر کالای فارابی",
+        market: "irenex",
+        active: true,
+      },
+    ]);
+  });
 });
 
 describe("instrument info", () => {
@@ -52,6 +75,32 @@ describe("instrument info", () => {
     expect(parseInstrumentInfo(fixture("info-etf")).kind).toBe("etf_fixed_income");
     expect(parseInstrumentInfo(fixture("info-ifb"))).toMatchObject({ kind: "etf_equity", market: "ifb" });
     expect(parseInstrumentInfo(fixture("info-gold-ime"))).toMatchObject({ kind: "etf_commodity", market: "ime" });
+  });
+
+  it("classifies Iran Energy Exchange (flow 6) commodity ETFs even with an unfamiliar yVal", () => {
+    const raw = JSON.stringify({
+      instrumentInfo: {
+        insCode: "45089143942380501",
+        lVal18AFC: "سينرژي",
+        lVal30: "صندوق سرمايه گذاري مبتني بر كالاي فارابي",
+        cIsin: "IRTEETFD0009",
+        flow: 6,
+        yVal: "804",
+        cgrValCot: "EN",
+        contractSize: 0,
+        faraDesc: "",
+        sector: { cSecVal: "68 ", lSecVal: "صندوق سرمايه گذاري قابل معامله" },
+      },
+    });
+    expect(parseInstrumentInfo(raw)).toMatchObject({
+      insCode: "45089143942380501",
+      symbol: "سینرژی",
+      name: "صندوق سرمایه گذاری مبتنی بر کالای فارابی",
+      isin: "IRTEETFD0009",
+      market: "irenex",
+      kind: "etf_commodity",
+      boardCode: "EN",
+    });
   });
 
   it("classifies rights", () => {

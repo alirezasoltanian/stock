@@ -20,4 +20,9 @@ describe("object keys", () => {
   it("still produces a key when nothing usable is left of the name", () => {
     expect(objectKeyFor({ ...base, fileName: "عکس.jpg" })).toBe("ws1/2026/11/f00d.jpg");
   });
+
+  it("derives the extension from contentType when clipboard filenames omit one", () => {
+    expect(objectKeyFor({ ...base, fileName: "image", contentType: "image/png" })).toBe("ws1/2026/11/f00d-image.png");
+    expect(objectKeyFor({ ...base, fileName: "پست", contentType: "image/avif" })).toBe("ws1/2026/11/f00d.avif");
+  });
 });

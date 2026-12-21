@@ -16,6 +16,9 @@ export const conversation = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     title: text("title"),
+    // Only the model input uses this checkpoint. The original transcript stays in chat_message.
+    summary: jsonb("summary").$type<{ count: number; digest: string; text: string }>(),
+    summaryAttemptAt: timestamp("summary_attempt_at", { withTimezone: true }),
     originChannel: channel("origin_channel").notNull().default("web"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

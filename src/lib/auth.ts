@@ -11,6 +11,9 @@ import { readAuthEnv } from "@/lib/env";
 const { signupEnabled, trustedOrigins } = readAuthEnv();
 
 export const auth = betterAuth({
+  advanced: {
+    cookiePrefix: "stock-auth",
+  },
   trustedOrigins,
   session: process.env.NODE_ENV === "development" ? { expiresIn: 60 * 60 * 24 * 90 } : undefined,
   database: drizzleAdapter(db, {

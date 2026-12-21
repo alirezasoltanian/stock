@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { instrument, member, organization, user } from "@/db/schema";
 import { createConversation, loadMessages } from "@/lib/chat/conversations";
+import { forkBranchFromMain } from "@/lib/channels/service";
 import { replay } from "@/lib/ledger/engine";
 import type { MarketSources } from "@/lib/market/sources";
 import { listMemories, suggestMemory } from "@/lib/memory/service";
@@ -40,15 +41,24 @@ let ctx: Awaited<ReturnType<typeof createTestDb>>;
 const ws = () => ({ db: ctx.db, organizationId: "org", userId: "u1" });
 let accountId: string;
 
-function makeMockBale() {
+function makeMockBale(options?: { failEditText?: boolean }) {
   const sent: { chatId: string; text: string; replyMarkup?: BaleInlineKeyboard }[] = [];
   const edited: { chatId: string; messageId: number }[] = [];
+  const editedTexts: { chatId: string; messageId: number; text: string; replyMarkup?: BaleInlineKeyboard }[] = [];
+  const chatActions: { chatId: string; action: string }[] = [];
   const answered: { id: string; text?: string }[] = [];
   const client: BaleClient = {
     getUpdates: async () => [],
     sendMessage: async (input) => {
       sent.push({ chatId: input.chatId, text: input.text, replyMarkup: input.replyMarkup });
       return { message_id: sent.length };
+    },
+    editMessageText: async (input) => {
+      if (options?.failEditText) throw new Error("editMessageText unsupported");
+      editedTexts.push({ chatId: input.chatId, messageId: input.messageId, text: input.text, replyMarkup: input.replyMarkup });
+    },
+    sendChatAction: async (input) => {
+      chatActions.push({ chatId: input.chatId, action: input.action });
     },
     editMessageReplyMarkup: async (input) => {
       edited.push({ chatId: input.chatId, messageId: input.messageId });
@@ -62,7 +72,7 @@ function makeMockBale() {
       mediaType: hint?.mediaType ?? "audio/ogg",
     }),
   };
-  return { client, sent, edited, answered };
+  return { client, sent, edited, editedTexts, chatActions, answered };
 }
 
 beforeAll(async () => {
@@ -157,7 +167,9 @@ describe("Bale bot router", () => {
     expect(messages).toHaveLength(2);
     expect(messages[0].role).toBe("user");
     expect(messages[1].role).toBe("assistant");
-    expect(bale.sent.at(-1)?.text).toContain("۱ میلیون تومان");
+    expect(bale.sent.at(-1)?.text).toMatch(/پیام صوتی دریافت شد/);
+    expect(bale.editedTexts.some((e) => e.text.includes("در حال شنیدن"))).toBe(true);
+    expect(bale.editedTexts.at(-1)?.text).toContain("۱ میلیون تومان");
 
     // /new creates a brand new Bale conversation
     await handleBaleUpdate(deps, {
@@ -232,5 +244,177 @@ describe("Bale bot router", () => {
       },
     });
     expect((await listMemories(ws(), "active")).some((m) => m.id === memory.id)).toBe(true);
+  });
+
+  it("binds a Bale inbox channel via /bind, ingests a forwarded signal, alerts overlap, and adds to a branch via inline button", async () => {
+    const bale = makeMockBale();
+    const branch = await forkBranchFromMain(ws(), sources, {
+      name: "branch-b",
+      allocationMode: "percent_of_equity",
+      allocationValue: 20n,
+    });
+    const deps: BaleHandlerDeps = {
+      db: ctx.db,
+      bale: bale.client,
+      sources,
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      runAssistant: async () => ({ text: "", proposals: [], memorySuggestions: [] }),
+      understandAudio: async () => "",
+      extractSignal: async () => ({
+        kind: "signal_buy",
+        symbols: ["فولاد"],
+        primarySymbol: "فولاد",
+        entryPriceRial: 5_000,
+        targetPriceRial: 6_500,
+        stopLossRial: 4_500,
+        summary: "فولاد در محدوده ۵۰۰۰ خریدنی است.",
+      }),
+    };
+
+    const { code } = await createLinkCode(ws());
+    await handleBaleUpdate(deps, {
+      update_id: 10,
+      channel_post: {
+        message_id: 100,
+        chat: { id: -99001, title: "اینباکس تحلیلی", type: "channel" },
+        text: `/bind ${code}`,
+      },
+    });
+    expect(bale.sent.at(-1)?.text).toMatch(/متصل شد/);
+
+    await handleBaleUpdate(deps, {
+      update_id: 11,
+      channel_post: {
+        message_id: 101,
+        chat: { id: -99001, title: "اینباکس تحلیلی", type: "channel" },
+        forward_from_chat: { id: 50001, title: "کانال تحلیلگر برتر", username: "top_analyst" },
+        forward_from_message_id: 42,
+        text: "فولاد خریدنی است",
+      },
+    });
+
+    const alertMsg = bale.sent.find((m) => m.chatId === "777" && m.text.includes("تلاقی با سبد"));
+    expect(alertMsg).toBeDefined();
+    const branchBtn = alertMsg?.replyMarkup?.inline_keyboard.flat().find((b) => b.callback_data?.startsWith(`bradd:${branch.id}:`));
+    expect(branchBtn?.callback_data).toBeDefined();
+
+    await handleBaleUpdate(deps, {
+      update_id: 12,
+      callback_query: {
+        id: "cb-bradd",
+        from: { id: 777 },
+        message: { message_id: 200, chat: { id: 777 } },
+        data: branchBtn!.callback_data!,
+      },
+    });
+    expect(bale.sent.at(-1)?.text).toMatch(/روی شاخه ثبت شد/);
+
+    await handleBaleUpdate(deps, {
+      update_id: 13,
+      message: { message_id: 201, from: { id: 777 }, chat: { id: 777 }, text: "/digest" },
+    });
+    expect(bale.sent.at(-1)?.text).toContain("فولاد");
+  });
+
+  it("streams live status and text edits, splits long replies into follow-up messages, and handles errors/fallbacks", async () => {
+    const bale = makeMockBale();
+    const longReply = `${"بخش اول تحلیل بازار.\n".repeat(220)}بخش پایانی پاسخ.`;
+    const deps: BaleHandlerDeps = {
+      db: ctx.db,
+      bale: bale.client,
+      sources,
+      streamEditIntervalMs: 0,
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      runAssistant: async ({ progress }) => {
+        await progress?.onStatus?.("📊 در حال بررسی پرتفوی شما...");
+        await progress?.onTextDelta?.("سلام! در حال نوشتن تحلیل...");
+        return {
+          text: longReply,
+          proposals: [{ proposalId: "p-1", title: "خرید فولاد", link: "/proposals/p-1" }],
+          memorySuggestions: [],
+        };
+      },
+      understandAudio: async () => "",
+    };
+
+    await handleBaleUpdate(deps, {
+      update_id: 14,
+      message: { message_id: 300, from: { id: 777 }, chat: { id: 777 }, text: "سلام تحلیل کامل بده" },
+    });
+
+    // Immediate ack was sent first, then edited live with tool status, stream preview, and chunk 1
+    expect(bale.sent[0]?.text).toMatch(/پیام دریافت شد/);
+    expect(bale.chatActions.some((a) => a.action === "typing")).toBe(true);
+    expect(bale.editedTexts.some((e) => e.text.includes("بررسی پرتفوی"))).toBe(true);
+    expect(bale.editedTexts.some((e) => e.text.includes("▍"))).toBe(true);
+    // Overflow chunk was sent as a follow-up message carrying the inline keyboard
+    expect(bale.sent.length).toBeGreaterThanOrEqual(2);
+    expect(bale.sent.at(-1)?.text).toContain("بخش پایانی پاسخ.");
+    expect(bale.sent.at(-1)?.replyMarkup?.inline_keyboard.length).toBeGreaterThan(0);
+
+    // Fallback to sendMessage when editMessageText fails and error message replaces status on failure
+    const fallbackBale = makeMockBale({ failEditText: true });
+    await handleBaleUpdate(
+      {
+        ...deps,
+        bale: fallbackBale.client,
+        runAssistant: async () => {
+          throw new Error("gateway timeout");
+        },
+      },
+      {
+        update_id: 15,
+        message: { message_id: 301, from: { id: 777 }, chat: { id: 777 }, text: "تست خطا" },
+      },
+    );
+    expect(fallbackBale.sent[0]?.text).toMatch(/پیام دریافت شد/);
+    expect(fallbackBale.sent.at(-1)?.text).toMatch(/نتوانست پاسخ بدهد/);
+  });
+
+  it("renders interactive main menu, inline buttons under replies, and handles menu/cursor callbacks", async () => {
+    const bale = makeMockBale();
+    const deps: BaleHandlerDeps = {
+      db: ctx.db,
+      bale: bale.client,
+      sources,
+      appBaseUrl: "https://stock.solop.ir",
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      runAssistant: async () => ({ text: "پاسخ کوتاه", proposals: [], memorySuggestions: [] }),
+      understandAudio: async () => "",
+    };
+
+    // /start opens the interactive main menu with buttons
+    await handleBaleUpdate(deps, {
+      update_id: 20,
+      message: { message_id: 400, from: { id: 777 }, chat: { id: 777 }, text: "/start" },
+    });
+    const startButtons = bale.sent.at(-1)?.replyMarkup?.inline_keyboard.flat() ?? [];
+    expect(startButtons.some((b) => b.callback_data === "cmd:portfolio")).toBe(true);
+    expect(startButtons.some((b) => b.callback_data === "cmd:digest")).toBe(true);
+    expect(startButtons.some((b) => b.callback_data === "cmd:cursor_menu")).toBe(true);
+
+    // Tapping "cmd:portfolio" edits the menu message with portfolio summary
+    await handleBaleUpdate(deps, {
+      update_id: 21,
+      callback_query: { id: "cb-port", from: { id: 777 }, message: { message_id: 1, chat: { id: 777 } }, data: "cmd:portfolio" },
+    });
+    expect(bale.editedTexts.at(-1)?.text).toContain("وضعیت سریع سبد");
+
+    // Tapping "cursor:cut" updates cursor and edits view with digest + buttons
+    await handleBaleUpdate(deps, {
+      update_id: 22,
+      callback_query: { id: "cb-cut", from: { id: 777 }, message: { message_id: 1, chat: { id: 777 } }, data: "cursor:cut" },
+    });
+    expect(bale.editedTexts.at(-1)?.text).toContain("خلاصهٔ کانال‌ها");
+    expect(bale.answered.at(-1)?.text).toContain("خط برش");
+
+    // Normal assistant reply also includes quick-action footer buttons
+    await handleBaleUpdate(deps, {
+      update_id: 23,
+      message: { message_id: 401, from: { id: 777 }, chat: { id: 777 }, text: "سلام" },
+    });
+    const replyButtons = bale.editedTexts.at(-1)?.replyMarkup?.inline_keyboard.flat() ?? [];
+    expect(replyButtons.some((b) => b.callback_data === "cmd:menu")).toBe(true);
+    expect(replyButtons.some((b) => b.callback_data === "cmd:new")).toBe(true);
   });
 });

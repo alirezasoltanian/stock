@@ -80,6 +80,13 @@ export type DownloadedBaleFile = {
   mediaType: string;
 };
 
+export type BaleChatAction = "typing" | "upload_photo" | "upload_document" | "record_voice";
+
+export type BaleBotCommand = {
+  command: string;
+  description: string;
+};
+
 export type BaleClient = {
   getUpdates(offset?: number, timeoutSec?: number): Promise<BaleUpdate[]>;
   sendMessage(input: {
@@ -88,6 +95,17 @@ export type BaleClient = {
     replyMarkup?: BaleInlineKeyboard;
     replyToMessageId?: number;
   }): Promise<{ message_id: number }>;
+  editMessageText?(input: {
+    chatId: string;
+    messageId: number;
+    text: string;
+    replyMarkup?: BaleInlineKeyboard;
+  }): Promise<void>;
+  sendChatAction?(input: {
+    chatId: string;
+    action: BaleChatAction;
+  }): Promise<void>;
+  setMyCommands?(commands: BaleBotCommand[]): Promise<void>;
   editMessageReplyMarkup(input: {
     chatId: string;
     messageId: number;
@@ -98,7 +116,7 @@ export type BaleClient = {
 };
 
 const BALE_API_BASE = "https://tapi.bale.ai";
-const MAX_MESSAGE_CHARS = 3800;
+export const MAX_MESSAGE_CHARS = 3800;
 
 function inferMediaType(filePath: string, hint?: string) {
   if (hint && hint !== "application/octet-stream") return hint;
@@ -115,7 +133,7 @@ function inferMediaType(filePath: string, hint?: string) {
   return hint || "application/octet-stream";
 }
 
-function splitLongText(text: string): string[] {
+export function splitLongText(text: string): string[] {
   if (text.length <= MAX_MESSAGE_CHARS) return [text];
   const chunks: string[] = [];
   let rest = text;
@@ -157,7 +175,6 @@ export function createBaleClient(
         {
           ...(offset !== undefined ? { offset } : {}),
           timeout: timeoutSec,
-          allowed_updates: ["message", "callback_query", "channel_post"],
         },
         (timeoutSec + 15) * 1000,
       );
@@ -176,6 +193,23 @@ export function createBaleClient(
         });
       }
       return last;
+    },
+
+    async editMessageText({ chatId, messageId, text, replyMarkup }) {
+      await call("editMessageText", {
+        chat_id: chatId,
+        message_id: messageId,
+        text,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      });
+    },
+
+    async sendChatAction({ chatId, action }) {
+      await call("sendChatAction", { chat_id: chatId, action }, 10_000);
+    },
+
+    async setMyCommands(commands) {
+      await call("setMyCommands", { commands }, 15_000);
     },
 
     async editMessageReplyMarkup({ chatId, messageId, replyMarkup }) {

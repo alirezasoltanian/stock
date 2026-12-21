@@ -7,6 +7,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { BaleLinkCard } from "@/components/assistant/bale-link-card";
 import { MemoryPanel } from "@/components/assistant/memory-panel";
+import { ContextCursorBar, ForkBranchDialog, InboxBindBar, SignalActionControls } from "@/components/channels/channels-controls";
 import { ConnectorsPanel } from "@/components/settings/connectors-panel";
 import { SkillsPanel } from "@/components/settings/skills-panel";
 import { CashProposalReview } from "@/components/import/cash-proposal-review";
@@ -53,6 +54,16 @@ vi.mock("@/app/(app)/settings-actions", () => ({
   toggleConnectorAction: vi.fn(),
   updateConnectorPolicyAction: vi.fn(),
   deleteConnectorAction: vi.fn(),
+}));
+vi.mock("@/app/(app)/channels-actions", () => ({
+  generateInboxBindCodeAction: vi.fn(),
+  unlinkInboxChannelAction: vi.fn(),
+  updateContextCursorAction: vi.fn(),
+  pasteChannelSignalAction: vi.fn(),
+  forkBranchAction: vi.fn(),
+  deleteBranchAction: vi.fn(),
+  applySignalToBranchAction: vi.fn(),
+  mergeSignalToMainAction: vi.fn(),
 }));
 vi.mock("@/app/(app)/portfolio-actions", () => ({
   createAccountAction: vi.fn(),
@@ -306,5 +317,28 @@ describe("shared UI SDK controls", () => {
     expect(markup).toContain("mcpfarsi.ir");
     expect(markup).toContain("رمزنگاری‌شده");
     expect(markup).toContain('aria-label="اجازه ابزار get_codal"');
+  });
+
+  it("renders Phase 5 inbox bind bar, context cursor controls, fork dialog, and signal merge buttons in RTL", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <InboxBindBar editable channels={[]} />
+        <ContextCursorBar mode="today" windowDays={1} focusFilter={null} />
+        <ForkBranchDialog />
+        <SignalActionControls
+          itemId="i1"
+          symbol="فولاد"
+          side="buy"
+          entryPriceRial="5000"
+          branches={[{ id: "b1", name: "branch-b" }]}
+          accounts={[{ id: "a1", label: "خودم · مفید" }]}
+        />
+      </div>,
+    );
+
+    expect(markup).toContain("ساخت کد اتصال کانال اینباکس بله");
+    expect(markup).toContain("خط برش الان (/cut)");
+    expect(markup).toContain("ساخت شاخهٔ جدید");
+    expect(markup).toContain("تأیید و ادغام در main");
   });
 });

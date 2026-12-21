@@ -1,10 +1,11 @@
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { fxDaily, indexDaily, instrument, priceDaily } from "@/db/schema";
+import { feeRate, fxDaily, indexDaily, instrument, priceDaily } from "@/db/schema";
 import { createTestDb } from "@/test/db";
 
 import type { MarketSources } from "./sources";
-import { backfillHistory, refreshQuotes, syncIndex, syncUsdt } from "./service";
+import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "./service";
 import type { DailyPrice } from "./tsetmc-parse";
 
 const FOLAD = "46348559193224090";
@@ -112,6 +113,35 @@ describe("history and benchmarks", () => {
     expect(await ctx.db.select({ d: indexDaily.tradeDate, v: indexDaily.value }).from(indexDaily)).toHaveLength(2);
     expect(await ctx.db.select({ d: fxDaily.rateDate, r: fxDaily.rateRial }).from(fxDaily)).toEqual([
       { d: "2026-11-13", r: 2_701_540n },
+    ]);
+  });
+
+  it("stores IRENEX instruments and seeds IRENEX commodity ETF fee rates", async () => {
+    const sources = {
+      tsetmc: {
+        info: async (insCode: string) => ({
+          insCode,
+          symbol: "سینرژی",
+          name: "صندوق سرمایه گذاری مبتنی بر کالای فارابی",
+          isin: "IRTEETFD0009",
+          market: "irenex" as const,
+          kind: "etf_commodity" as const,
+          boardCode: "EN",
+          sectorName: "صندوق سرمایه گذاری قابل معامله",
+          strikeRial: null,
+          expiresOn: null,
+          contractSize: null,
+        }),
+      },
+    } as unknown as MarketSources;
+
+    const stored = await ensureInstrument(ctx.db, sources, "45089143942380501", new Date("2026-12-21T10:00:00Z"));
+    expect(stored).toMatchObject({ symbol: "سینرژی", market: "irenex", kind: "etf_commodity" });
+
+    const fees = await ctx.db.select().from(feeRate).where(eq(feeRate.market, "irenex"));
+    expect(fees.map((f) => ({ kind: f.kind, side: f.side, rate: Number(f.rate) })).toSorted((a, b) => a.side.localeCompare(b.side))).toEqual([
+      { kind: "etf_commodity", side: "buy", rate: 0.0012 },
+      { kind: "etf_commodity", side: "sell", rate: 0.0012 },
     ]);
   });
 });

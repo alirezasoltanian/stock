@@ -2,15 +2,25 @@ import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
 
 import { entitlement, proposal } from "@/db/schema";
 import type { Db } from "@/db/types";
+import {
+  findCapitalSourceByName,
+  getOrCreateCapitalSource,
+  recordBrokerTransfer,
+  recordSourceReallocation,
+  type EntryAllocationInput,
+} from "@/lib/capital/service";
 import { formatNumberFa, formatToman } from "@/lib/format";
 import {
   cashMovePayload,
   openingImportPayload,
   serializePayload,
   tradeImportPayload,
+  transferPayload,
   type CashMovePayload,
   type OpeningImportPayload,
+  type ProposalAllocationItem,
   type TradeImportPayload,
+  type TransferPayload,
 } from "@/lib/import/payload";
 import { resolveSymbol } from "@/lib/import/resolve";
 import { ensureInstrument } from "@/lib/market/service";
@@ -142,6 +152,7 @@ export type TradeImportRow = {
   feeRial?: bigint | null;
   taxRial?: bigint | null;
   strategyTags?: string[];
+  allocations?: { capitalSourceId?: string | null; sourceName?: string; quantity: bigint }[];
   note?: string;
 };
 
@@ -199,6 +210,12 @@ export async function createTradeImportProposal(
       feeRial: row.feeRial ?? null,
       taxRial: row.taxRial ?? null,
       strategyTags: row.strategyTags ?? [],
+      allocations: (row.allocations ?? []).map((slice) => ({
+        capitalSourceId: slice.capitalSourceId ?? null,
+        sourceName: slice.sourceName ?? "",
+        quantity: slice.quantity,
+        amountRial: null,
+      })),
       note: row.note ?? "",
       checkWarning,
       excluded: false,
@@ -236,7 +253,9 @@ export type CashMoveRow = {
   kind: "deposit" | "withdrawal" | "dividend";
   date: string;
   amountRial: bigint;
+  insCode?: string | null;
   strategyTags?: string[];
+  allocations?: { capitalSourceId?: string | null; sourceName?: string; amountRial: bigint }[];
   note?: string;
 };
 
@@ -269,7 +288,14 @@ export async function createCashMoveProposal(
       kind: move.kind,
       date: move.date,
       amountRial: move.amountRial,
+      insCode: move.insCode ?? null,
       strategyTags: move.strategyTags ?? [],
+      allocations: (move.allocations ?? []).map((slice) => ({
+        capitalSourceId: slice.capitalSourceId ?? null,
+        sourceName: slice.sourceName ?? "",
+        quantity: null,
+        amountRial: slice.amountRial,
+      })),
       note: move.note ?? "",
       excluded: false,
     })),
@@ -296,6 +322,102 @@ export async function createCashMoveProposal(
   return row;
 }
 
+/** Creates a proposal for an inter-broker transfer (cash/shares) or an internal reallocation between capital sources. */
+export async function createTransferProposal(
+  ctx: WorkspaceCtx,
+  sourcesApi: MarketSources,
+  input: {
+    transferKind: TransferPayload["transferKind"];
+    fromAccountId: string;
+    toAccountId?: string | null;
+    date: string;
+    arrivalDate?: string | null;
+    symbol?: string;
+    insCode?: string | null;
+    quantity?: bigint | null;
+    amountRial?: bigint | null;
+    fromSourceId?: string | null;
+    fromSourceName?: string;
+    toSourceId?: string | null;
+    toSourceName?: string;
+    allocations?: { capitalSourceId?: string | null; sourceName?: string; quantity?: bigint | null; amountRial?: bigint | null }[];
+    note?: string;
+    warnings?: string[];
+    source?: "agent" | "manual";
+    now?: Date;
+  },
+) {
+  const now = input.now ?? new Date();
+  let insCode = input.insCode ?? null;
+  let symbol = input.symbol ?? "";
+  if ((input.transferKind === "broker_share" || input.transferKind === "source_share") && !insCode && symbol) {
+    const match = await resolveSymbol(sourcesApi, symbol);
+    if (match.status !== "unresolved") {
+      insCode = match.insCode;
+      symbol = match.name || symbol;
+    }
+  }
+
+  let fromSourceId = input.fromSourceId ?? null;
+  let toSourceId = input.toSourceId ?? null;
+  if (!fromSourceId && input.fromSourceName?.trim()) {
+    fromSourceId = (await findCapitalSourceByName(ctx, input.fromSourceName))?.id ?? null;
+  }
+  if (!toSourceId && input.toSourceName?.trim()) {
+    toSourceId = (await findCapitalSourceByName(ctx, input.toSourceName))?.id ?? null;
+  }
+
+  const payload: TransferPayload = {
+    accountId: input.fromAccountId,
+    transferKind: input.transferKind,
+    fromAccountId: input.fromAccountId,
+    toAccountId: input.toAccountId ?? null,
+    date: input.date,
+    arrivalDate: input.arrivalDate ?? null,
+    symbol,
+    insCode,
+    quantity: input.quantity ?? null,
+    amountRial: input.amountRial ?? null,
+    fromSourceId,
+    fromSourceName: input.fromSourceName ?? "",
+    toSourceId,
+    toSourceName: input.toSourceName ?? "",
+    allocations: (input.allocations ?? []).map((slice) => ({
+      capitalSourceId: slice.capitalSourceId ?? null,
+      sourceName: slice.sourceName ?? "",
+      quantity: slice.quantity ?? null,
+      amountRial: slice.amountRial ?? null,
+    })),
+    note: input.note ?? "",
+    warnings: input.warnings ?? [],
+    source: input.source ?? "agent",
+  };
+
+  const title =
+    input.transferKind === "broker_cash"
+      ? `انتقال نقد ${formatToman(input.amountRial ?? 0n)} بین کارگزاری`
+      : input.transferKind === "broker_share"
+        ? `تغییر کارگزار ناظر ${formatNumberFa(input.quantity ?? 0n)} ${symbol}`
+        : input.transferKind === "source_cash"
+          ? `انتقال داخلی نقد ${formatToman(input.amountRial ?? 0n)} بین منابع`
+          : `انتقال داخلی ${formatNumberFa(input.quantity ?? 0n)} ${symbol} بین منابع`;
+
+  const [row] = await ctx.db
+    .insert(proposal)
+    .values({
+      organizationId: ctx.organizationId,
+      kind: "transfer",
+      title,
+      payload: serializePayload(payload),
+      sourceFileKey: null,
+      createdBy: ctx.userId,
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + LIFETIME_MS),
+    })
+    .returning();
+  return row;
+}
+
 export async function getProposal(ctx: WorkspaceCtx, id: string) {
   const [row] = await ctx.db
     .select()
@@ -308,7 +430,181 @@ export async function getProposal(ctx: WorkspaceCtx, id: string) {
   if (row.kind === "cash_move") {
     return { ...row, kind: "cash_move" as const, payload: cashMovePayload.parse(row.payload) };
   }
+  if (row.kind === "transfer") {
+    return { ...row, kind: "transfer" as const, payload: transferPayload.parse(row.payload) };
+  }
   return { ...row, kind: "opening_import" as const, payload: openingImportPayload.parse(row.payload) };
+}
+
+export type ProposalSummary = {
+  id: string;
+  kind: "opening_import" | "trade_import" | "cash_move" | "transfer";
+  title: string;
+  status: string;
+  accountId: string | null;
+  canQuickApprove: boolean;
+  reviewHint: string | null;
+  createdAt: Date;
+  expiresAt: Date;
+};
+
+export function summarizeProposalRow(row: {
+  id: string;
+  kind: string;
+  title: string;
+  status: string;
+  payload: unknown;
+  createdAt: Date;
+  expiresAt: Date;
+}): ProposalSummary {
+  if (row.kind === "trade_import") {
+    const parsed = tradeImportPayload.safeParse(row.payload);
+    if (!parsed.success) {
+      return {
+        id: row.id,
+        kind: "trade_import",
+        title: row.title,
+        status: row.status,
+        accountId: null,
+        canQuickApprove: false,
+        reviewHint: "نیاز به بازبینی",
+        createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
+      };
+    }
+    const included = parsed.data.trades.filter((trade) => !trade.excluded);
+    const hasBlocking = included.some((trade) => trade.status !== "resolved");
+    const hasWarnings = parsed.data.warnings.length > 0 || included.some((trade) => trade.checkWarning !== null);
+    const reviewHint = hasBlocking
+      ? "نماد نیاز به تأیید دارد"
+      : hasWarnings
+        ? "دارای هشدار پیش از ثبت"
+        : included.length === 0
+          ? "ردیفی برای ثبت انتخاب نشده"
+          : null;
+    return {
+      id: row.id,
+      kind: "trade_import",
+      title: row.title,
+      status: row.status,
+      accountId: parsed.data.accountId,
+      canQuickApprove: included.length === 1 && !hasBlocking && !hasWarnings,
+      reviewHint,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  if (row.kind === "cash_move") {
+    const parsed = cashMovePayload.safeParse(row.payload);
+    if (!parsed.success) {
+      return {
+        id: row.id,
+        kind: "cash_move",
+        title: row.title,
+        status: row.status,
+        accountId: null,
+        canQuickApprove: false,
+        reviewHint: "نیاز به بازبینی",
+        createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
+      };
+    }
+    const included = parsed.data.moves.filter((move) => !move.excluded);
+    const hasWarnings = parsed.data.warnings.length > 0;
+    const reviewHint = hasWarnings ? "دارای هشدار پیش از ثبت" : included.length === 0 ? "ردیفی برای ثبت انتخاب نشده" : null;
+    return {
+      id: row.id,
+      kind: "cash_move",
+      title: row.title,
+      status: row.status,
+      accountId: parsed.data.accountId,
+      canQuickApprove: included.length === 1 && !hasWarnings,
+      reviewHint,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  if (row.kind === "transfer") {
+    const parsed = transferPayload.safeParse(row.payload);
+    if (!parsed.success) {
+      return {
+        id: row.id,
+        kind: "transfer",
+        title: row.title,
+        status: row.status,
+        accountId: null,
+        canQuickApprove: false,
+        reviewHint: "نیاز به بازبینی",
+        createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
+      };
+    }
+    const needsSymbol =
+      (parsed.data.transferKind === "broker_share" || parsed.data.transferKind === "source_share") && !parsed.data.insCode;
+    const hasWarnings = parsed.data.warnings.length > 0;
+    const reviewHint = needsSymbol ? "نماد نیاز به تأیید دارد" : hasWarnings ? "دارای هشدار پیش از ثبت" : null;
+    return {
+      id: row.id,
+      kind: "transfer",
+      title: row.title,
+      status: row.status,
+      accountId: parsed.data.accountId,
+      canQuickApprove: !needsSymbol && !hasWarnings,
+      reviewHint,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+
+  const parsed = openingImportPayload.safeParse(row.payload);
+  if (!parsed.success) {
+    return {
+      id: row.id,
+      kind: "opening_import",
+      title: row.title,
+      status: row.status,
+      accountId: null,
+      canQuickApprove: false,
+      reviewHint: "نیاز به بازبینی",
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+    };
+  }
+  const included = parsed.data.positions.filter((position) => !position.excluded);
+  const hasBlocking = included.some((position) => position.status !== "resolved");
+  const hasWarnings = parsed.data.warnings.length > 0 || included.some((position) => position.checkWarning !== null);
+  const reviewHint = hasBlocking ? "نماد نیاز به تأیید دارد" : hasWarnings ? "دارای هشدار پیش از ثبت" : null;
+  return {
+    id: row.id,
+    kind: "opening_import",
+    title: row.title,
+    status: row.status,
+    accountId: parsed.data.accountId,
+    canQuickApprove: false,
+    reviewHint,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+  };
+}
+
+export async function listProposalSummaries(ctx: WorkspaceCtx): Promise<ProposalSummary[]> {
+  const rows = await ctx.db
+    .select({
+      id: proposal.id,
+      kind: proposal.kind,
+      title: proposal.title,
+      status: proposal.status,
+      payload: proposal.payload,
+      createdAt: proposal.createdAt,
+      expiresAt: proposal.expiresAt,
+    })
+    .from(proposal)
+    .where(eq(proposal.organizationId, ctx.organizationId))
+    .orderBy(desc(proposal.createdAt))
+    .limit(100);
+  return rows.map(summarizeProposalRow);
 }
 
 export async function listProposals(ctx: WorkspaceCtx) {
@@ -374,6 +670,7 @@ export async function updateTradeImport(
       quantity?: bigint;
       priceRial?: bigint;
       strategyTags?: string[];
+      allocations?: { capitalSourceId?: string | null; sourceName?: string; quantity: bigint }[];
       note?: string;
       excluded?: boolean;
     }[];
@@ -396,6 +693,14 @@ export async function updateTradeImport(
       if (trade.insCode) trade.status = "resolved";
     }
     if (change.strategyTags !== undefined) trade.strategyTags = change.strategyTags;
+    if (change.allocations !== undefined) {
+      trade.allocations = change.allocations.map((slice) => ({
+        capitalSourceId: slice.capitalSourceId ?? null,
+        sourceName: slice.sourceName ?? "",
+        quantity: slice.quantity,
+        amountRial: null,
+      }));
+    }
     if (change.note !== undefined) trade.note = change.note;
     if (change.insCode) {
       const candidate = trade.candidates.find((item) => item.insCode === change.insCode);
@@ -424,6 +729,7 @@ export async function updateCashMove(
       date?: string;
       amountRial?: bigint;
       strategyTags?: string[];
+      allocations?: { capitalSourceId?: string | null; sourceName?: string; amountRial: bigint }[];
       note?: string;
       excluded?: boolean;
     }[];
@@ -441,6 +747,14 @@ export async function updateCashMove(
     if (change.date) move.date = change.date;
     if (change.amountRial !== undefined && change.amountRial > 0n) move.amountRial = change.amountRial;
     if (change.strategyTags !== undefined) move.strategyTags = change.strategyTags;
+    if (change.allocations !== undefined) {
+      move.allocations = change.allocations.map((slice) => ({
+        capitalSourceId: slice.capitalSourceId ?? null,
+        sourceName: slice.sourceName ?? "",
+        quantity: null,
+        amountRial: slice.amountRial,
+      }));
+    }
     if (change.note !== undefined) move.note = change.note;
   }
   const [row] = await ctx.db
@@ -451,6 +765,23 @@ export async function updateCashMove(
   if (!row) throw new ProposalNotPendingError();
 }
 
+async function resolveAllocationItems(txCtx: WorkspaceCtx, items: ProposalAllocationItem[]): Promise<EntryAllocationInput[]> {
+  const resolved: EntryAllocationInput[] = [];
+  for (const item of items) {
+    let sourceId = item.capitalSourceId;
+    if (!sourceId && item.sourceName.trim()) {
+      sourceId = (await getOrCreateCapitalSource(txCtx, { name: item.sourceName.trim() })).id;
+    }
+    if (!sourceId) continue;
+    resolved.push({
+      capitalSourceId: sourceId,
+      quantity: item.quantity ?? undefined,
+      amountRial: item.amountRial ?? undefined,
+    });
+  }
+  return resolved;
+}
+
 /**
  * Applies an approved proposal. The status change and every ledger write happen in one
  * transaction, so a proposal is applied at most once and a failure leaves no partial data.
@@ -458,6 +789,78 @@ export async function updateCashMove(
 export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources, id: string, now = new Date()) {
   const current = await getProposal(ctx, id);
   if (current.status !== "pending" || current.expiresAt <= now) throw new ProposalNotPendingError();
+
+  if (current.kind === "transfer") {
+    const { payload } = current;
+    if ((payload.transferKind === "broker_share" || payload.transferKind === "source_share") && !payload.insCode) {
+      throw new Error("نماد انتقال مشخص نیست.");
+    }
+    if (payload.insCode) await ensureInstrument(ctx.db, sources, payload.insCode, now);
+
+    try {
+      await ctx.db.transaction(async (tx) => {
+        const [claimed] = await tx
+          .update(proposal)
+          .set({ status: "applied", decidedBy: ctx.userId, decidedAt: now })
+          .where(
+            and(
+              eq(proposal.id, id),
+              eq(proposal.organizationId, ctx.organizationId),
+              eq(proposal.status, "pending"),
+              gt(proposal.expiresAt, now),
+            ),
+          )
+          .returning({ id: proposal.id });
+        if (!claimed) throw new ProposalNotPendingError();
+
+        const txCtx = { ...ctx, db: tx as unknown as Db };
+        if (payload.transferKind === "broker_cash" || payload.transferKind === "broker_share") {
+          if (!payload.toAccountId) throw new Error("حساب کارگزاری مقصد مشخص نیست.");
+          const allocations = await resolveAllocationItems(txCtx, payload.allocations);
+          await recordBrokerTransfer(txCtx, {
+            fromAccountId: payload.fromAccountId,
+            toAccountId: payload.toAccountId,
+            date: payload.date,
+            arrivalDate: payload.arrivalDate ?? undefined,
+            insCode: payload.transferKind === "broker_share" ? payload.insCode! : undefined,
+            quantity: payload.transferKind === "broker_share" ? payload.quantity! : undefined,
+            amountRial: payload.transferKind === "broker_cash" ? payload.amountRial! : undefined,
+            allocations,
+            note: payload.note || current.title,
+            source: "proposal",
+          });
+        } else {
+          let fromSourceId = payload.fromSourceId;
+          let toSourceId = payload.toSourceId;
+          if (!fromSourceId && payload.fromSourceName.trim()) {
+            fromSourceId = (await getOrCreateCapitalSource(txCtx, { name: payload.fromSourceName.trim() })).id;
+          }
+          if (!toSourceId && payload.toSourceName.trim()) {
+            toSourceId = (await getOrCreateCapitalSource(txCtx, { name: payload.toSourceName.trim() })).id;
+          }
+          await recordSourceReallocation(txCtx, {
+            accountId: payload.fromAccountId,
+            date: payload.date,
+            fromSourceId,
+            toSourceId,
+            insCode: payload.transferKind === "source_share" ? payload.insCode! : null,
+            quantity: payload.transferKind === "source_share" ? payload.quantity! : null,
+            amountRial: payload.transferKind === "source_cash" ? payload.amountRial! : null,
+            note: payload.note || current.title,
+          });
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof ProposalNotPendingError)) {
+        await ctx.db
+          .update(proposal)
+          .set({ status: "failed", decidedBy: ctx.userId, decidedAt: now, error: (error as Error).message })
+          .where(and(eq(proposal.id, id), eq(proposal.status, "pending")));
+      }
+      throw error;
+    }
+    return;
+  }
 
   if (current.kind === "cash_move") {
     const { payload } = current;
@@ -483,12 +886,15 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
         const txCtx = { ...ctx, db: tx as unknown as Db };
         const source = payload.source === "agent" ? "proposal" : "manual";
         for (const move of included) {
+          const allocations = await resolveAllocationItems(txCtx, move.allocations);
           await recordCashMove(txCtx, {
             accountId: payload.accountId,
             kind: move.kind,
             date: move.date,
             amountRial: move.amountRial,
+            insCode: move.insCode ?? undefined,
             strategyTags: move.strategyTags,
+            allocations,
             note: move.note || undefined,
             source,
           });
@@ -535,6 +941,7 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
         const txCtx = { ...ctx, db: tx as unknown as Db };
         const source = payload.source === "screenshot" ? "screenshot" : "proposal";
         for (const trade of included) {
+          const allocations = await resolveAllocationItems(txCtx, trade.allocations);
           await recordTrade(txCtx, {
             accountId: payload.accountId,
             side: trade.side,
@@ -545,6 +952,7 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
             feeRial: trade.feeRial ?? undefined,
             taxRial: trade.taxRial ?? undefined,
             strategyTags: trade.strategyTags,
+            allocations,
             note: trade.note || current.title,
             source,
           });

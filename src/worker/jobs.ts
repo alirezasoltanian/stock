@@ -6,7 +6,11 @@ import { db } from "@/db";
 import { ledgerEntry } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { createBaleClient } from "@/lib/bale/client";
+import { listWorkspaceBaleLinks } from "@/lib/bale/link";
 import { checkCodalAlerts, sendDueJournalReminders } from "@/lib/bale/notifications";
+import { expireChannelContent } from "@/lib/channels/retention";
+import { checkSignalTargetsAndStops } from "@/lib/channels/service";
+import { formatNumberFa } from "@/lib/format";
 import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
 import { expireProposals } from "@/lib/proposals/service";
@@ -94,6 +98,29 @@ export const jobs: JobDefinition[] = [
       const bale = createBaleClient(token);
       const alerted = await checkCodalAlerts(db, bale);
       if (alerted > 0) console.log(`[worker] sent ${alerted} Codal alert(s) to Bale`);
+    },
+  },
+  {
+    name: "channels.expire-content",
+    cron: "30 3 * * *",
+    handler: async () => expireChannelContent(db),
+  },
+  {
+    name: "channels.check-signals",
+    cron: "15 13 * * 6,0,1,2,3",
+    handler: async () => {
+      const triggered = await checkSignalTargetsAndStops(db, liveSources);
+      if (triggered.length === 0) return;
+      const token = process.env.BALE_BOT_TOKEN?.trim();
+      if (!token) return;
+      const bale = createBaleClient(token);
+      for (const item of triggered) {
+        const links = await listWorkspaceBaleLinks(db, item.organizationId);
+        const label = item.hit === "hit_target" ? "🎯 رسیدن به تارگت" : "🛑 برخورد به حد ضرر";
+        const text = `${label} — ${item.symbol}\nمنبع سیگنال: ${item.sourceName}\nقیمت پایانی: ${formatNumberFa(item.priceRial)} ریال`;
+        for (const link of links) await bale.sendMessage({ chatId: link.baleChatId, text });
+      }
+      console.log(`[worker] updated ${triggered.length} channel signal outcome(s)`);
     },
   },
 ];

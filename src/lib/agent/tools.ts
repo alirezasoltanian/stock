@@ -23,6 +23,10 @@ import {
   journalDashboard,
   listPersonalRules,
 } from "@/lib/journal/service";
+import { getFundPoolOverview, listFundPools } from "@/lib/capital/fund-service";
+import { capitalSourcesOverview } from "@/lib/capital/overview";
+import { findCapitalSourceByName, listCapitalSources } from "@/lib/capital/service";
+import { channelsDashboard, getContextCursor, listActiveChannelItems, listInboxChannels } from "@/lib/channels/service";
 import { fetchCodalLetters } from "@/lib/market/codal";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
@@ -31,7 +35,13 @@ import { queryLedgerHistory } from "@/lib/portfolio/ledger-history";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { feeSchedule, listAccounts, listPortfolios, type WorkspaceCtx } from "@/lib/portfolio/service";
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
-import { createCashMoveProposal, createOpeningImportProposal, createTradeImportProposal, listProposals } from "@/lib/proposals/service";
+import {
+  createCashMoveProposal,
+  createOpeningImportProposal,
+  createTradeImportProposal,
+  createTransferProposal,
+  listProposals,
+} from "@/lib/proposals/service";
 import { getSkillByName } from "@/lib/skills/service";
 import { fileStorage } from "@/lib/storage";
 
@@ -156,7 +166,13 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
           });
         } else {
           const mediaType =
-            lower.endsWith(".jpg") || lower.endsWith(".jpeg") ? "image/jpeg" : lower.endsWith(".webp") ? "image/webp" : "image/png";
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+              ? "image/jpeg"
+              : lower.endsWith(".webp")
+                ? "image/webp"
+                : lower.endsWith(".avif")
+                  ? "image/avif"
+                  : "image/png";
           const extracted = await readScreenshot(bytes, mediaType);
           if (extracted.pageKind === "trades" || extracted.pageKind === "orders") {
             const parsed = screenshotToTrades(extracted, today);
@@ -192,7 +208,7 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
 
     propose_trades: tool({
       description:
-        "Creates a PROPOSAL to record one or more buy/sell trades in an account when the member reports trades in chat or voice. Nothing is written to the ledger until the member approves it on the proposal page.",
+        "Creates a PROPOSAL to record one or more buy/sell trades in an account when the member reports trades in chat or voice, with optional capital source allocations (e.g. split a buy/sell across «اجاره مغازه» and «حقوق»). Nothing is written to the ledger until the member approves it on the proposal page.",
       inputSchema: z.object({
         accountId: z.string().describe("Account id from list_accounts"),
         trades: z
@@ -204,6 +220,14 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
               priceRial: z.number().int().positive().describe("Execution price per share in rial (not toman)"),
               date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("ISO trade date YYYY-MM-DD; omit for today in Tehran"),
               strategyTags: z.array(z.string()).optional(),
+              allocations: z
+                .array(
+                  z.object({
+                    sourceName: z.string().trim().min(1).max(80).describe("Persistent capital source name, e.g. «حقوق» or «اجاره مغازه»"),
+                    quantity: z.number().int().positive().describe("Share quantity allocated to this source"),
+                  }),
+                )
+                .optional(),
               note: z.string().optional(),
             }),
           )
@@ -212,18 +236,32 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
       execute: async ({ accountId, trades }) => {
         if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
         const today = tehranDate();
-        const created = await createTradeImportProposal(ctx, sources, {
-          accountId,
-          source: "agent",
-          trades: trades.map((trade) => ({
+        const mappedTrades = [];
+        for (const trade of trades) {
+          const allocations = [];
+          for (const slice of trade.allocations ?? []) {
+            const existing = await findCapitalSourceByName(ctx, slice.sourceName);
+            allocations.push({
+              capitalSourceId: existing?.id ?? null,
+              sourceName: existing?.name ?? slice.sourceName,
+              quantity: BigInt(slice.quantity),
+            });
+          }
+          mappedTrades.push({
             symbol: trade.symbol,
             side: trade.side,
             date: trade.date ?? today,
             quantity: BigInt(trade.quantity),
             priceRial: BigInt(trade.priceRial),
             strategyTags: trade.strategyTags ?? [],
+            allocations,
             note: trade.note ?? "",
-          })),
+          });
+        }
+        const created = await createTradeImportProposal(ctx, sources, {
+          accountId,
+          source: "agent",
+          trades: mappedTrades,
         });
         const rules = await listPersonalRules(ctx);
         const ruleAlerts: { symbol: string; title: string; severity: string; status: string; message: string }[] = [];
@@ -266,7 +304,7 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
 
     propose_cash_moves: tool({
       description:
-        "Creates a PROPOSAL to record one or more cash movements (deposit, withdrawal, or dividend) in an account, with optional strategy tags (e.g. «رهن-مغازه» to track a funded budget across deposit and trades) and note. Nothing is written to the ledger until the member approves it on the proposal page.",
+        "Creates a PROPOSAL to record one or more cash movements (deposit, withdrawal, or dividend) in an account, with optional persistent capital source allocations (e.g. «اجاره مغازه», «حقوق», «خاله زهرا») and note. Nothing is written to the ledger until the member approves it on the proposal page.",
       inputSchema: z.object({
         accountId: z.string().describe("Account id from list_accounts"),
         moves: z
@@ -275,8 +313,16 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
               kind: z.enum(["deposit", "withdrawal", "dividend"]),
               amountRial: z.number().int().positive().describe("Cash amount in rial (not toman; multiply toman by 10)"),
               date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("ISO date YYYY-MM-DD; omit for today in Tehran"),
-              strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).optional().describe("Tags to link this cash move with related trades, e.g. ['رهن-مغازه']"),
-              note: z.string().trim().max(1000).optional().describe("Explanation or source of funds, e.g. پول رهن مغازه"),
+              strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
+              allocations: z
+                .array(
+                  z.object({
+                    sourceName: z.string().trim().min(1).max(80).describe("Persistent capital source name, e.g. «اجاره مغازه» or «حقوق»"),
+                    amountRial: z.number().int().positive().describe("Amount in rial allocated to this source"),
+                  }),
+                )
+                .optional(),
+              note: z.string().trim().max(1000).optional().describe("Explanation or source of funds, e.g. پول اجاره مغازه"),
             }),
           )
           .min(1),
@@ -284,16 +330,30 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
       execute: async ({ accountId, moves }) => {
         if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
         const today = tehranDate();
-        const created = await createCashMoveProposal(ctx, {
-          accountId,
-          source: "agent",
-          moves: moves.map((move) => ({
+        const mappedMoves = [];
+        for (const move of moves) {
+          const allocations = [];
+          for (const slice of move.allocations ?? []) {
+            const existing = await findCapitalSourceByName(ctx, slice.sourceName);
+            allocations.push({
+              capitalSourceId: existing?.id ?? null,
+              sourceName: existing?.name ?? slice.sourceName,
+              amountRial: BigInt(slice.amountRial),
+            });
+          }
+          mappedMoves.push({
             kind: move.kind,
             date: move.date ?? today,
             amountRial: BigInt(move.amountRial),
             strategyTags: move.strategyTags ?? [],
+            allocations,
             note: move.note ?? "",
-          })),
+          });
+        }
+        const created = await createCashMoveProposal(ctx, {
+          accountId,
+          source: "agent",
+          moves: mappedMoves,
         });
         return {
           proposalId: created.id,
@@ -304,14 +364,215 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
       },
     }),
 
+    propose_transfer: tool({
+      description:
+        "Creates a PROPOSAL to transfer cash or shares (تغییر کارگزار ناظر) between two brokerage accounts preserving cost basis and capital sources, OR to reallocate cash/shares between two capital sources inside one account. Nothing is written until approved.",
+      inputSchema: z.object({
+        transferKind: z.enum(["broker_cash", "broker_share", "source_cash", "source_share"]),
+        fromAccountId: z.string().describe("Source brokerage account id from list_accounts"),
+        toAccountId: z.string().optional().describe("Destination brokerage account id (required for broker_cash and broker_share)"),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("ISO date YYYY-MM-DD; omit for today"),
+        arrivalDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Optional arrival date in destination broker for T+1/T+2 cash transit"),
+        symbol: z.string().optional().describe("Ticker symbol (required for broker_share and source_share)"),
+        quantity: z.number().int().positive().optional().describe("Share quantity (required for broker_share and source_share)"),
+        amountRial: z.number().int().positive().optional().describe("Cash amount in rial (required for broker_cash and source_cash)"),
+        fromSourceName: z.string().optional().describe("Origin capital source name for source_* reallocations (omit for unallocated)"),
+        toSourceName: z.string().optional().describe("Destination capital source name for source_* reallocations (omit for unallocated)"),
+        allocations: z
+          .array(
+            z.object({
+              sourceName: z.string().trim().min(1).max(80),
+              quantity: z.number().int().positive().optional(),
+              amountRial: z.number().int().positive().optional(),
+            }),
+          )
+          .optional()
+          .describe("Optional source slices preserved during broker_cash or broker_share transfers"),
+        note: z.string().max(1000).optional(),
+      }),
+      execute: async (input) => {
+        const accounts = await listAccounts(ctx);
+        if (!accounts.some((acc) => acc.id === input.fromAccountId)) return { error: "حساب مبدأ پیدا نشد." };
+        if ((input.transferKind === "broker_cash" || input.transferKind === "broker_share") && !accounts.some((acc) => acc.id === input.toAccountId)) {
+          return { error: "حساب مقصد پیدا نشد." };
+        }
+        const resolvedAllocs = [];
+        for (const slice of input.allocations ?? []) {
+          const existing = await findCapitalSourceByName(ctx, slice.sourceName);
+          resolvedAllocs.push({
+            capitalSourceId: existing?.id ?? null,
+            sourceName: existing?.name ?? slice.sourceName,
+            quantity: slice.quantity ? BigInt(slice.quantity) : null,
+            amountRial: slice.amountRial ? BigInt(slice.amountRial) : null,
+          });
+        }
+        const created = await createTransferProposal(ctx, sources, {
+          transferKind: input.transferKind,
+          fromAccountId: input.fromAccountId,
+          toAccountId: input.toAccountId ?? null,
+          date: input.date ?? tehranDate(),
+          arrivalDate: input.arrivalDate ?? null,
+          symbol: input.symbol,
+          quantity: input.quantity ? BigInt(input.quantity) : null,
+          amountRial: input.amountRial ? BigInt(input.amountRial) : null,
+          fromSourceName: input.fromSourceName,
+          toSourceName: input.toSourceName,
+          allocations: resolvedAllocs,
+          note: input.note,
+          source: "agent",
+        });
+        return {
+          proposalId: created.id,
+          title: created.title,
+          link: `/proposals/${created.id}`,
+          note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+        };
+      },
+    }),
+
+    list_capital_sources: tool({
+      description:
+        "Lists all persistent capital sources (منابع سرمایه مثل اجاره مغازه، حقوق، خاله زهرا) with their current cash, holdings value, net worth, profit, TWR, and XIRR, plus any NAV unitized fund pools (صندوق‌های واحدی).",
+      inputSchema: z.object({
+        accountId: z.string().optional().describe("Optional account id to inspect sources inside one brokerage account"),
+      }),
+      execute: async ({ accountId }) => {
+        const [overview, pools, rawSources] = await Promise.all([
+          capitalSourcesOverview(ctx, sources, { accountId }),
+          listFundPools(ctx),
+          listCapitalSources(ctx),
+        ]);
+        const fundSummaries = await Promise.all(
+          pools.map(async (pool) => {
+            const fund = await getFundPoolOverview(ctx, sources, pool.id);
+            return {
+              fundPoolId: pool.id,
+              name: pool.name,
+              currentNavPerUnitRial: str(fund.currentNavPerUnitRial),
+              currentNetWorthRial: str(fund.currentNetWorthRial),
+              participantsCount: fund.participants.length,
+            };
+          }),
+        );
+        return {
+          registeredSources: rawSources.map((s) => ({ id: s.id, name: s.name, kind: s.kind })),
+          sources: overview.reports.map((report) => ({
+            sourceId: report.sourceId,
+            name: report.name,
+            kind: report.kind,
+            isUnallocated: report.isUnallocated,
+            cashRial: str(report.cashRial),
+            marketValueRial: str(report.marketValueRial),
+            netWorthRial: str(report.netWorthRial),
+            depositsRial: str(report.depositsRial),
+            withdrawalsRial: str(report.withdrawalsRial),
+            dividendsRial: str(report.dividendsRial),
+            netProfitRial: str(report.netProfitRial),
+            simpleReturnPercent: pct(report.simpleReturnPct),
+            twrPercent: pct(report.twr),
+            xirrPercent: pct(report.xirr),
+            holdingsCount: report.holdings.length,
+          })),
+          fundPools: fundSummaries,
+        };
+      },
+    }),
+
+    capital_source_report: tool({
+      description:
+        "Detailed report for one capital source (holdings, per-account breakdown, cash flow timeline, TWR, XIRR) or one NAV unitized fund pool (live NAV, participants, and tranche-by-tranche growth for multiple deposit dates).",
+      inputSchema: z.object({
+        sourceName: z.string().optional().describe("Name of the capital source, e.g. «اجاره مغازه» or «حقوق»"),
+        fundPoolName: z.string().optional().describe("Name of a NAV unitized fund pool, e.g. «صندوق خانوادگی»"),
+      }),
+      execute: async ({ sourceName, fundPoolName }) => {
+        if (fundPoolName) {
+          const pools = await listFundPools(ctx);
+          const match = pools.find((p) => p.name.includes(fundPoolName.trim()));
+          if (!match) return { error: `صندوق واحدی با نام «${fundPoolName}» پیدا نشد.`, fundPools: pools.map((p) => p.name) };
+          const fund = await getFundPoolOverview(ctx, sources, match.id);
+          return {
+            type: "fund_pool",
+            name: fund.pool.name,
+            currentNavPerUnitRial: str(fund.currentNavPerUnitRial),
+            currentNetWorthRial: str(fund.currentNetWorthRial),
+            participants: fund.participants.map((p) => ({
+              sourceName: p.sourceName,
+              ownershipPercent: pct(p.ownershipShare),
+              currentValueRial: str(p.currentValueRial),
+              totalSubscribedRial: str(p.totalSubscribedRial),
+              totalRedeemedRial: str(p.totalRedeemedRial),
+              netProfitRial: str(p.netProfitRial),
+              simpleReturnPercent: pct(p.simpleReturnPct),
+              xirrPercent: pct(p.xirr),
+              tranches: p.tranches.map((t) => ({
+                date: t.date,
+                originalAmountRial: str(t.originalAmountRial),
+                entryNavRial: str(t.entryNavRial),
+                currentValueRial: str(t.currentValueRial),
+                pnlRial: str(t.pnlRial),
+                returnPercent: pct(t.returnPct),
+              })),
+            })),
+          };
+        }
+        const overview = await capitalSourcesOverview(ctx, sources);
+        const target = sourceName
+          ? overview.reports.find((r) => r.name.includes(sourceName.trim()))
+          : overview.reports[0];
+        if (!target) {
+          return {
+            error: sourceName ? `منبع سرمایه‌ای به نام «${sourceName}» پیدا نشد.` : "هیچ منبع سرمایه‌ای ثبت نشده است.",
+            availableSources: overview.reports.map((r) => r.name),
+          };
+        }
+        return {
+          type: "capital_source",
+          name: target.name,
+          kind: target.kind,
+          cashRial: str(target.cashRial),
+          marketValueRial: str(target.marketValueRial),
+          netWorthRial: str(target.netWorthRial),
+          depositsRial: str(target.depositsRial),
+          withdrawalsRial: str(target.withdrawalsRial),
+          dividendsRial: str(target.dividendsRial),
+          realizedPnlRial: str(target.realizedPnlRial),
+          unrealizedPnlRial: str(target.unrealizedPnlRial),
+          netProfitRial: str(target.netProfitRial),
+          simpleReturnPercent: pct(target.simpleReturnPct),
+          twrPercent: pct(target.twr),
+          xirrPercent: pct(target.xirr),
+          holdings: target.holdings.map((h) => ({
+            symbol: h.symbol,
+            quantity: str(h.quantity),
+            avgPriceRial: str(h.avgPriceRial),
+            closeRial: str(h.priceRial),
+            marketValueRial: str(h.marketValueRial),
+            unrealizedPnlRial: str(h.unrealizedPnlRial),
+          })),
+          byAccount: target.byAccount.map((acc) => ({
+            account: acc.accountLabel,
+            cashRial: str(acc.cashRial),
+            holdings: acc.holdings.map((h) => ({ symbol: h.symbol, quantity: str(h.quantity) })),
+          })),
+          cashFlows: target.cashFlows.map((flow) => ({
+            date: flow.date,
+            kind: flow.kind,
+            amountRial: str(flow.amountRial),
+            note: flow.note,
+          })),
+        };
+      },
+    }),
+
     list_ledger_entries: tool({
       description:
-        "Lists ledger entries (deposits, withdrawals, dividends, buys, sells, opening balances) with their notes and strategy tags, plus deterministic cash/position totals for the filtered slice. Use this to inspect past deposits, search notes (e.g. «رهن مغازه»), or report the status and remaining cash/P&L of a tagged budget.",
+        "Lists ledger entries (deposits, withdrawals, dividends, buys, sells, transfers, opening balances) with their notes and strategy tags, plus deterministic cash/position totals for the filtered slice.",
       inputSchema: z.object({
         accountId: z.string().optional().describe("Filter by one account id from list_accounts; omit for all accounts"),
-        tag: z.string().optional().describe("Exact strategy tag to filter and summarize, e.g. «رهن-مغازه»"),
+        tag: z.string().optional().describe("Exact strategy tag to filter and summarize"),
         kind: z
-          .enum(["opening_position", "opening_cash", "buy", "sell", "deposit", "withdrawal", "dividend", "bonus_issue"])
+          .enum(["opening_position", "opening_cash", "buy", "sell", "deposit", "withdrawal", "dividend", "bonus_issue", "transfer_out", "transfer_in"])
           .optional(),
         search: z.string().optional().describe("Search substring in notes, symbols or tags"),
         limit: z.number().int().min(1).max(200).default(50),
@@ -668,6 +929,75 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
       execute: async ({ symbol, limit }) => {
         const letters = (await fetchCodalLetters(symbol)).slice(0, limit);
         return { symbol, count: letters.length, letters };
+      },
+    }),
+
+    channel_feed: tool({
+      description:
+        "Returns the list of connected Bale inbox groups/channels plus structured market analyses and signals ingested within the member's active context window (/today, /cut, /window, /focus).",
+      deferLoading: true,
+      inputSchema: z.object({}),
+      execute: async () => {
+        const [inboxChannels, cursor, items] = await Promise.all([
+          listInboxChannels(ctx),
+          getContextCursor(ctx),
+          listActiveChannelItems(ctx),
+        ]);
+        return {
+          inboxChannels: inboxChannels.map((c) => ({
+            title: c.title,
+            username: c.username,
+            active: c.active,
+            linkedAt: c.linkedAt.toISOString(),
+          })),
+          contextMode: cursor.mode,
+          focusFilter: cursor.focusFilter,
+          count: items.length,
+          items: items.slice(0, 30).map((item) => ({
+            id: item.id,
+            source: item.sourceName,
+            citation: `[منبع](/channels/posts/${item.id})`,
+            postUrl: item.postUrl ?? item.inboxUrl,
+            kind: item.kind,
+            primarySymbol: item.primarySymbol,
+            symbols: item.symbols,
+            summary: item.summary,
+            entryPriceRial: str(item.entryPriceRial),
+            targetPriceRial: str(item.targetPriceRial),
+            stopLossRial: str(item.stopLossRial),
+            publishedAt: item.publishedAt.toISOString(),
+          })),
+        };
+      },
+    }),
+
+    channel_scorecard: tool({
+      description:
+        "Returns connected Bale inbox groups/channels, objective performance scorecards for followed channels/analysts (hit rate, average net return, profit factor, flip-flops), consensus/conflict alerts, and Git-like What-If shadow branch comparisons.",
+      deferLoading: true,
+      inputSchema: z.object({}),
+      execute: async () => {
+        const dash = await channelsDashboard(ctx, sources);
+        return {
+          inboxChannels: dash.inboxChannels.map((c) => ({
+            title: c.title,
+            username: c.username,
+            active: c.active,
+            linkedAt: c.linkedAt.toISOString(),
+          })),
+          mainNetWorthRial: str(dash.mainNetWorthRial),
+          scorecards: dash.scorecards,
+          consensusAndConflicts: dash.radar,
+          branches: dash.branches.map((b) => ({
+            name: b.name,
+            forkedOn: b.forkedOn,
+            allocationMode: b.allocationMode,
+            netWorthRial: str(b.evaluation.netWorthRial),
+            returnPercent: b.evaluation.returnPercent,
+            alphaVsDoNothingPercent: b.evaluation.alphaVsDoNothingPercent,
+            actionsCount: b.actions.length,
+          })),
+        };
       },
     }),
   };

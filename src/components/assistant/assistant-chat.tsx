@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type UIMessage } from "ai";
+import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type FileUIPart, type UIMessage } from "ai";
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -17,29 +18,36 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { messageSources } from "@/lib/channels/citations";
+import { Markdown } from "./assistant-markdown";
+import { TradeAmounts } from "./proposal-details";
 import { decideMemoryAction } from "@/app/(app)/assistant/actions";
+import { ChatComposerInput } from "@/components/assistant/chat-composer-input";
+import { ChatImageGallery, ImageLightbox, ImageLightboxTrigger, type ChatImageAttachment, type LightboxImageItem } from "@/components/assistant/chat-image-gallery";
 import { VoiceInput } from "@/components/assistant/voice-input";
 import { useAppActions } from "@/components/assistant/app-actions";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { createTokenInputController, type TokenInputValue } from "@/components/ui/token-input";
 import { appActionName, appActionResult, type AppActionResult, type RunAppAction } from "@/lib/agent/app-actions";
+import { extractDirectivesFromValue, type ChatDirectives } from "@/lib/chat/directives";
+import {
+  EXCEL_MIME_TYPE,
+  isAcceptedAttachmentType,
+  isVisionImageType,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  normalizeAttachmentFilename,
+} from "@/lib/chat/attachments";
 
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { buttonVariants } from "@/components/ui/button-variants";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { InputGroup, InputGroupAddon, InputGroupButton } from "@/components/ui/input-group";
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/toast";
-import {
-  MessageScroller,
-  MessageScrollerButton,
-  MessageScrollerContent,
-  MessageScrollerItem,
-  MessageScrollerProvider,
-  MessageScrollerViewport,
-} from "@/components/ui/message-scroller";
+import { MessageScroller } from "@/components/ui/message-scroller";
 import {
   Trace,
   TraceCollapsible,
@@ -56,6 +64,10 @@ const TOOL_TITLES: Record<string, string> = {
   list_proposals: "فهرست پیشنهادها",
   import_portfolio_file: "ساختن پیشنهاد از فایل",
   propose_trades: "ساختن پیشنهاد معامله",
+  propose_cash_moves: "ساختن پیشنهاد جابه‌جایی نقد",
+  propose_transfer: "ساختن پیشنهاد انتقال",
+  list_capital_sources: "خواندن منابع سرمایه و صندوق‌ها",
+  capital_source_report: "گزارش منبع سرمایه / صندوق",
   check_trade_rules: "بررسی قواعد شخصی",
   list_journal_entries: "خواندن ژورنال تصمیم",
   create_journal_entry: "ثبت در ژورنال تصمیم",
@@ -66,6 +78,8 @@ const TOOL_TITLES: Record<string, string> = {
   forget_memory: "حذف از حافظهٔ دستیار",
   codal_search: "جستجو در کدال",
   load_skill: "بارگذاری اسکیل",
+  channel_feed: "خواندن فید کانال‌ها",
+  channel_scorecard: "کارنامهٔ کانال‌ها و شاخه‌ها",
   instrument_quote: "قیمت نماد",
   instrument_history: "تاریخچه‌ی قیمت",
   index_history: "تاریخچه‌ی شاخص",
@@ -205,10 +219,11 @@ function ToolLine({ part, running, run }: { part: ToolPart; running: boolean; ru
     );
   }
 
-  if (output && (name === "import_portfolio_file" || name === "propose_trades") && typeof output.link === "string") {
+  if (output && ["import_portfolio_file", "propose_trades", "propose_cash_moves", "propose_transfer"].includes(name) && typeof output.link === "string") {
     return (
       <div className="grid gap-2 rounded-lg border p-3 text-sm">
         <span>{String(output.title)}</span>
+        {name === "propose_trades" && <TradeAmounts input={part.input} />}
         <Link href={output.link} className={buttonVariants({ size: "sm", className: "justify-self-start" })}>
           بازبینی و تأیید پیشنهاد
         </Link>
@@ -247,14 +262,6 @@ function ToolLine({ part, running, run }: { part: ToolPart; running: boolean; ru
   );
 }
 
-function Markdown({ text }: { text: string }) {
-  return (
-    <div className="prose prose-sm max-w-none dark:prose-invert [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:px-2 [&_th]:py-1">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-    </div>
-  );
-}
-
 function FileChip({ part }: { part: Extract<UIMessage["parts"][number], { type: "file" }> }) {
   const isImage = part.mediaType.startsWith("image/");
   return (
@@ -269,24 +276,102 @@ function FileChip({ part }: { part: Extract<UIMessage["parts"][number], { type: 
   );
 }
 
+type ComposerAttachment = {
+  id: string;
+  filename: string;
+  mediaType: string;
+  status: "uploading" | "done";
+  url?: string;
+  previewUrl?: string;
+};
+
+function resolveMimeType(file: File): string {
+  if (file.type) return file.type.toLowerCase();
+  if (file.name.toLowerCase().endsWith(".xlsx")) return EXCEL_MIME_TYPE;
+  return "";
+}
+
+function splitFileParts(parts: UIMessage["parts"]) {
+  const images: ChatImageAttachment[] = [];
+  const otherFiles: Extract<UIMessage["parts"][number], { type: "file" }>[] = [];
+  for (const part of parts) {
+    if (part.type !== "file") continue;
+    if (part.mediaType.startsWith("image/")) {
+      images.push({ url: part.url, mediaType: part.mediaType, filename: part.filename });
+    } else {
+      otherFiles.push(part);
+    }
+  }
+  return { images, otherFiles };
+}
+
 export function AssistantChat({ id, initialMessages }: { id: string; initialMessages: UIMessage[] }) {
-  const [text, setText] = useState("");
-  const [files, setFiles] = useState<FileList | null>(null);
+  const router = useRouter();
+  const [composer] = useState(createTokenInputController);
+  const [composerValue, setComposerValue] = useState<TokenInputValue>([]);
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const editInput = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const turn = useRef<AbortController | null>(null);
+  const attachmentsRef = useRef<ComposerAttachment[]>([]);
+  const objectUrlsRef = useRef(new Set<string>());
+  const lastDraftRef = useRef<{ value: TokenInputValue; attachments: ComposerAttachment[] } | null>(null);
   const run = useAppActions();
+
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
+  }, []);
+
+  const revokePreview = useCallback((previewUrl?: string) => {
+    if (!previewUrl) return;
+    URL.revokeObjectURL(previewUrl);
+    objectUrlsRef.current.delete(previewUrl);
+  }, []);
+
+  const [progress, setProgress] = useState("ارسال پیام و بررسی پیوست‌ها");
   const { messages, sendMessage, regenerate, addToolOutput, status, stop, error } = useChat({
     id,
     messages: initialMessages,
+    onData(part) {
+      if (part.type === "data-progress") {
+        if (part.data === "context") setProgress("آماده‌سازی حافظه و ابزارها");
+        if (part.data === "model") setProgress("در انتظار پاسخ مدل");
+        return;
+      }
+      if (part.type === "data-chat-title" && part.data && typeof part.data === "object") {
+        const payload = part.data as { id?: unknown; title?: unknown };
+        if (typeof payload.title === "string" && payload.title.trim()) {
+          document.title = `${payload.title.trim()} | دستیار`;
+        }
+        if (typeof payload.id === "string" && window.location.pathname === "/assistant/new") {
+          window.history.replaceState({}, "", `/assistant/${payload.id}`);
+        }
+      }
+    },
     transport: new DefaultChatTransport({
       api: "/api/chat",
       prepareSendMessagesRequest: ({ id: chatId, messages: all, body }) => {
+        setProgress("ارسال پیام و بررسی پیوست‌ها");
         const message = all.at(-1);
         return {
-          body: { id: chatId, message, currentPage: window.location.pathname, replay: message?.role === "user" ? body?.replay : undefined },
+          body: {
+            id: chatId,
+            message,
+            currentPage: window.location.pathname,
+            replay: message?.role === "user" ? body?.replay : undefined,
+            directives: message?.role === "user" ? body?.directives : undefined,
+          },
         };
       },
     }),
@@ -302,14 +387,184 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
         output: output ?? { filter: "اکشن در این صفحه در دسترس نبود." },
       });
     },
+    onFinish: () => {
+      lastDraftRef.current = null;
+    },
+    onError: () => {
+      const draft = lastDraftRef.current;
+      if (!draft) return;
+      lastDraftRef.current = null;
+      if (!composer.getLabel().trim() && draft.value.length > 0) {
+        composer.setValue(draft.value);
+        setComposerValue(draft.value);
+      }
+      if (draft.attachments.length > 0) {
+        setAttachments((current) => {
+          const existingUrls = new Set(current.map((item) => item.url).filter(Boolean));
+          const restored = draft.attachments.filter((item) => !item.url || !existingUrls.has(item.url));
+          return [...restored, ...current].slice(0, MAX_ATTACHMENTS_PER_MESSAGE);
+        });
+      }
+    },
   });
   const busy = status === "submitted" || status === "streaming";
+  const tail = messages.at(-1);
+  const latest = tail?.role === "assistant" ? tail.parts.at(-1) : undefined;
+  const waiting = status === "submitted" || (busy && (!latest || latest.type === "step-start" ||
+    ("state" in latest && (latest.state === "output-available" || latest.state === "output-error"))));
+  const uploadingCount = attachments.filter((item) => item.status === "uploading").length;
+  const readyAttachments = attachments.filter(
+    (item): item is ComposerAttachment & { url: string } => item.status === "done" && typeof item.url === "string",
+  );
   const lastUser = messages.findLast((message) => message.role === "user");
   const editingId = editing?.id;
 
   useEffect(() => {
     if (editingId) editInput.current?.focus();
   }, [editingId]);
+
+  const addFiles = useCallback(async (incoming: File[]) => {
+    if (incoming.length === 0) return;
+
+    const remaining = MAX_ATTACHMENTS_PER_MESSAGE - attachmentsRef.current.length;
+    if (remaining <= 0) {
+      toast.error(`حداکثر ${MAX_ATTACHMENTS_PER_MESSAGE} پیوست در هر پیام مجاز است.`);
+      return;
+    }
+
+    const batch = incoming.slice(0, remaining);
+    if (incoming.length > remaining) {
+      toast.error(`حداکثر ${MAX_ATTACHMENTS_PER_MESSAGE} پیوست در هر پیام مجاز است.`);
+    }
+
+    const pending: Array<{ tempId: string; file: File; filename: string; mediaType: string; previewUrl?: string }> = [];
+    for (const file of batch) {
+      const mediaType = resolveMimeType(file);
+      if (!isAcceptedAttachmentType(mediaType)) {
+        toast.error("فقط تصویر (PNG، JPG، WebP، AVIF) و اکسل (XLSX) پذیرفته می‌شود.");
+        continue;
+      }
+      if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {
+        toast.error(`حجم فایل «${file.name || "پیوست"}» باید کمتر از ۱۰ مگابایت باشد.`);
+        continue;
+      }
+      const tempId = crypto.randomUUID();
+      const filename = normalizeAttachmentFilename(file.name, mediaType);
+      const previewUrl = isVisionImageType(mediaType) ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) objectUrlsRef.current.add(previewUrl);
+      pending.push({ tempId, file, filename, mediaType, previewUrl });
+    }
+
+    if (pending.length === 0) return;
+
+    setAttachments((current) => [
+      ...current,
+      ...pending.map((item) => ({
+        id: item.tempId,
+        filename: item.filename,
+        mediaType: item.mediaType,
+        status: "uploading" as const,
+        previewUrl: item.previewUrl,
+      })),
+    ]);
+
+    await Promise.all(
+      pending.map(async (item) => {
+        try {
+          const formData = new FormData();
+          formData.append("file", item.file, item.filename);
+          const response = await fetch("/api/chat/upload", { method: "POST", body: formData });
+          const payload = (await response.json().catch(() => null)) as
+            | { id: string; url: string; filename: string; mediaType: string }
+            | { error?: string }
+            | null;
+
+          if (!response.ok || !payload || !("url" in payload)) {
+            const message = payload && "error" in payload && payload.error ? payload.error : "آپلود فایل انجام نشد.";
+            throw new Error(message);
+          }
+
+          revokePreview(item.previewUrl);
+          setAttachments((current) =>
+            current.map((entry) =>
+              entry.id === item.tempId
+                ? {
+                    id: payload.id,
+                    url: payload.url,
+                    filename: payload.filename,
+                    mediaType: payload.mediaType,
+                    status: "done",
+                  }
+                : entry,
+            ),
+          );
+        } catch (uploadError) {
+          revokePreview(item.previewUrl);
+          setAttachments((current) => current.filter((entry) => entry.id !== item.tempId));
+          toast.error(uploadError instanceof Error ? uploadError.message : "آپلود فایل انجام نشد.");
+        }
+      }),
+    );
+  }, [revokePreview]);
+
+  const removeAttachment = useCallback((attachmentId: string) => {
+    setAttachments((current) => {
+      const target = current.find((item) => item.id === attachmentId);
+      if (target?.previewUrl) revokePreview(target.previewUrl);
+      return current.filter((item) => item.id !== attachmentId);
+    });
+  }, [revokePreview]);
+
+  const reattachImage = useCallback((image: ChatImageAttachment) => {
+    if (attachmentsRef.current.some((item) => item.url === image.url)) {
+      composer.focus({ at: "end" });
+      return;
+    }
+    if (attachmentsRef.current.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+      toast.error(`حداکثر ${MAX_ATTACHMENTS_PER_MESSAGE} پیوست در هر پیام مجاز است.`);
+      return;
+    }
+    setAttachments((current) => [
+      ...current,
+      {
+        id: crypto.randomUUID(),
+        url: image.url,
+        filename: image.filename ?? "image",
+        mediaType: image.mediaType,
+        status: "done",
+      },
+    ]);
+    composer.focus({ at: "end" });
+  }, [composer]);
+
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form) return;
+    const onDragOver = (event: globalThis.DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      setIsDragging(true);
+    };
+    const onDragLeave = (event: globalThis.DragEvent) => {
+      if (form.contains(event.relatedTarget as Node | null)) return;
+      setIsDragging(false);
+    };
+    const onDrop = (event: globalThis.DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      setIsDragging(false);
+      const dropped = Array.from(event.dataTransfer.files);
+      if (dropped.length > 0) void addFiles(dropped);
+    };
+    form.addEventListener("dragover", onDragOver);
+    form.addEventListener("dragleave", onDragLeave);
+    form.addEventListener("drop", onDrop);
+    return () => {
+      form.removeEventListener("dragover", onDragOver);
+      form.removeEventListener("dragleave", onDragLeave);
+      form.removeEventListener("drop", onDrop);
+    };
+  }, [addFiles]);
 
   const retry = () => {
     if (!lastUser || busy || editing) return;
@@ -327,185 +582,282 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
     setEditing(null);
   };
 
-  const submit = (value: string) => {
-    if (busy || editing || (!value.trim() && !files?.length)) return;
+  const sendPayload = (trimmed: string, directives?: ChatDirectives, draftValue: TokenInputValue = trimmed ? [trimmed] : []) => {
+    if (busy || editing || uploadingCount > 0 || (!trimmed && readyAttachments.length === 0)) return;
+    const fileParts: FileUIPart[] = readyAttachments.map((item) => ({
+      type: "file",
+      url: item.url,
+      mediaType: item.mediaType,
+      filename: item.filename,
+    }));
+    lastDraftRef.current = { value: draftValue, attachments: readyAttachments };
     turn.current = new AbortController();
-    sendMessage({ text: value.trim() || "این فایل را بخوان.", files: files ?? undefined });
-    setText("");
-    setFiles(null);
+    const requestOptions = directives ? { body: { directives } } : undefined;
+    if (trimmed) {
+      void sendMessage({ text: trimmed, files: fileParts.length > 0 ? fileParts : undefined }, requestOptions);
+    } else {
+      void sendMessage({ files: fileParts }, requestOptions);
+    }
+    composer.clear();
+    setComposerValue([]);
+    setAttachments([]);
     if (fileInput.current) fileInput.current.value = "";
   };
 
+  const submitTokens = (value: TokenInputValue) => {
+    const extracted = extractDirectivesFromValue(value);
+    if (extracted.localAction === "new-conversation") {
+      composer.clear();
+      setComposerValue([]);
+      router.push("/assistant/new");
+      return;
+    }
+    sendPayload(extracted.text, extracted.directives, value);
+  };
+
+  const hasComposerContent = extractDirectivesFromValue(composerValue).text.length > 0;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <MessageScrollerProvider autoScroll>
-        <MessageScroller className="min-h-0 flex-1">
-          <MessageScrollerViewport>
-            <MessageScrollerContent className="mx-auto w-full max-w-3xl gap-6 py-4">
-              {messages.length === 0 && (
-                <div className="grid gap-3 py-10 text-center">
-                  <p className="text-lg font-semibold">چه کمکی از دستم برمی‌آید؟</p>
-                  <p className="text-sm text-muted-foreground">
-                    دستیار عددها را از پورتفولیو و بازار می‌خواند و فقط پیشنهاد می‌سازد؛ چیزی بدون تأیید شما ثبت نمی‌شود.
-                  </p>
-                  <div className="flex flex-wrap justify-center gap-2">
-                    {SUGGESTIONS.map((suggestion) => (
-                      <button key={suggestion} type="button" className={buttonVariants({ variant: "outline", size: "sm" })} onClick={() => submit(suggestion)}>
-                        {suggestion}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {messages.map((message, index) => {
-                const running = busy && index === messages.length - 1;
-                if (message.role === "user") {
-                  const userText = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-                  return (
-                    <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor>
-                      <Message align="end">
-                        <MessageContent>
-                          <div className="flex flex-wrap justify-end gap-2">
-                            {message.parts.map((part, i) => (part.type === "file" ? <FileChip key={i} part={part} /> : null))}
-                          </div>
-                          {editing?.id === message.id ? (
-                            <form className="grid w-full gap-2" onSubmit={(event) => {
-                              event.preventDefault();
-                              submitEdit(message);
-                            }}>
-                              <Textarea ref={editInput} aria-label="ویرایش متن پیام" value={editing.text}
-                                onChange={(event) => setEditing({ id: message.id, text: event.target.value })} />
-                              <div className="flex flex-wrap gap-2">
-                                <Button type="submit" size="sm" disabled={!editing.text.trim()}
-                                  data-agent-confirm="پیام ویرایش‌شده ارسال و پاسخ قبلی جایگزین می‌شود.">ذخیره و ارسال</Button>
-                                <Button type="button" variant="outline" size="sm" onClick={() => setEditing(null)}>انصراف</Button>
-                              </div>
-                            </form>
-                          ) : userText && (
-                            <Bubble align="end" variant="muted">
-                              <BubbleContent className="whitespace-pre-wrap">{userText}</BubbleContent>
-                            </Bubble>
-                          )}
-                          {editing?.id !== message.id && (
-                            <MessageFooter className="gap-1 px-0">
-                              {userText && <Button type="button" variant="ghost" size="icon-sm" aria-label="کپی پیام" title="کپی پیام"
-                                onClick={() => copyMessage(userText)}><CopyIcon /></Button>}
-                              {userText && message.id === lastUser?.id && (
-                                <Button type="button" variant="ghost" size="icon-sm" aria-label="ویرایش پیام" title="ویرایش آخرین پیام"
-                                  disabled={busy || !!editing} onClick={() => setEditing({ id: message.id, text: userText })}><PencilIcon /></Button>
-                              )}
-                              {message === messages.at(-1) && !busy && !error && !editing && <RetryButton retry={retry} />}
-                            </MessageFooter>
-                          )}
-                        </MessageContent>
-                      </Message>
-                    </MessageScrollerItem>
-                  );
-                }
-                const tools = message.parts.filter(isToolPart);
-                const copyText = copyableText(message);
-                return (
-                  <MessageScrollerItem key={message.id} messageId={message.id}>
-                    <Message>
-                      <MessageContent className="gap-3">
-                        {(tools.length > 0 || message.parts.some((part) => part.type === "reasoning")) && (
-                          <Trace>
-                            {message.parts.some((part) => part.type === "reasoning") && (
-                              <TraceLine status={running && tools.length === 0 ? "running" : undefined}>
-                                <TraceIcon>
-                                  <BrainIcon />
-                                </TraceIcon>
-                                <TraceTitle>فکر کردن</TraceTitle>
-                              </TraceLine>
-                            )}
-                            {tools.map((part) => (
-                              <ToolLine key={part.toolCallId} part={part} running={running} run={run} />
-                            ))}
-                          </Trace>
+      <MessageScroller>
+        {messages.length === 0 && (
+          <div className="grid gap-3 py-10 text-center">
+            <p className="text-lg font-semibold">چه کمکی از دستم برمی‌آید؟</p>
+            <p className="text-sm text-muted-foreground">
+              دستیار عددها را از پورتفولیو و بازار می‌خواند و فقط پیشنهاد می‌سازد؛ چیزی بدون تأیید شما ثبت نمی‌شود.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {SUGGESTIONS.map((suggestion) => (
+                <button key={suggestion} type="button" className={buttonVariants({ variant: "outline", size: "sm" })} onClick={() => sendPayload(suggestion)}>
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {messages.map((message, index) => {
+          const running = busy && index === messages.length - 1;
+          if (message.role === "user") {
+            const userText = message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+            const { images, otherFiles } = splitFileParts(message.parts);
+            return (
+              <div key={message.id} className="min-w-0 shrink-0">
+                <Message align="end">
+                  <MessageContent>
+                    {images.length > 0 && (
+                      <ChatImageGallery images={images} align="end" onReattach={reattachImage} />
+                    )}
+                    {otherFiles.length > 0 && (
+                      <div className="flex flex-wrap justify-end gap-2">
+                        {otherFiles.map((part, i) => (
+                          <FileChip key={`${part.url}-${i}`} part={part} />
+                        ))}
+                      </div>
+                    )}
+                    {editing?.id === message.id ? (
+                      <form className="grid w-full gap-2" onSubmit={(event) => {
+                        event.preventDefault();
+                        submitEdit(message);
+                      }}>
+                        <Textarea ref={editInput} aria-label="ویرایش متن پیام" value={editing.text}
+                          onChange={(event) => setEditing({ id: message.id, text: event.target.value })} />
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="submit" size="sm" disabled={!editing.text.trim()}
+                            data-agent-confirm="پیام ویرایش‌شده ارسال و پاسخ قبلی جایگزین می‌شود.">ذخیره و ارسال</Button>
+                          <Button type="button" variant="outline" size="sm" onClick={() => setEditing(null)}>انصراف</Button>
+                        </div>
+                      </form>
+                    ) : userText && (
+                      <Bubble align="end" variant="muted">
+                        <BubbleContent className="whitespace-pre-wrap">{userText}</BubbleContent>
+                      </Bubble>
+                    )}
+                    {editing?.id !== message.id && (
+                      <MessageFooter className="gap-1 px-0">
+                        {userText && <Button type="button" variant="ghost" size="icon-sm" aria-label="کپی پیام" title="کپی پیام"
+                          onClick={() => copyMessage(userText)}><CopyIcon /></Button>}
+                        {userText && message.id === lastUser?.id && (
+                          <Button type="button" variant="ghost" size="icon-sm" aria-label="ویرایش پیام" title="ویرایش آخرین پیام"
+                            disabled={busy || !!editing} onClick={() => setEditing({ id: message.id, text: userText })}><PencilIcon /></Button>
                         )}
-                        {message.parts.map((part, i) => (part.type === "text" && part.text ? <Markdown key={i} text={part.text} /> : null))}
-                        {!running && (
-                          <MessageFooter className="gap-1 px-0">
-                            {copyText && <Button type="button" variant="ghost" size="icon-sm" aria-label="کپی پاسخ" title="کپی پاسخ"
-                              onClick={() => copyMessage(copyText)}><CopyIcon /></Button>}
-                            {message === messages.at(-1) && lastUser && !busy && !error && !editing && <RetryButton retry={retry} />}
-                          </MessageFooter>
-                        )}
-                      </MessageContent>
-                    </Message>
-                  </MessageScrollerItem>
-                );
-              })}
-              {status === "submitted" && (
-                <TraceLine status="running">
-                  <TraceTitle>در حال فکر کردن…</TraceTitle>
-                </TraceLine>
-              )}
-              {error && (
-                <div className="grid justify-items-start gap-1">
-                  <p className="text-sm text-destructive" role="alert">{error.message || "دستیار جواب نداد."}</p>
-                  {lastUser && !busy && !editing && <RetryButton retry={retry} />}
-                </div>
-              )}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <MessageScrollerButton />
-        </MessageScroller>
-      </MessageScrollerProvider>
+                        {message === messages.at(-1) && !busy && !error && !editing && <RetryButton retry={retry} />}
+                      </MessageFooter>
+                    )}
+                  </MessageContent>
+                </Message>
+              </div>
+            );
+          }
+          const { offered, cited } = messageSources(message);
+          const tools = message.parts.filter(isToolPart);
+          const copyText = copyableText(message);
+          const { images: assistantImages, otherFiles: assistantFiles } = splitFileParts(message.parts);
+          return (
+            <div key={message.id} className="min-w-0 shrink-0">
+              <Message>
+                <MessageContent className="gap-3">
+                  {assistantImages.length > 0 && (
+                    <ChatImageGallery images={assistantImages} align="start" onReattach={reattachImage} />
+                  )}
+                  {assistantFiles.length > 0 && (
+                    <div className="flex flex-wrap justify-start gap-2">
+                      {assistantFiles.map((part, i) => (
+                        <FileChip key={`${part.url}-${i}`} part={part} />
+                      ))}
+                    </div>
+                  )}
+                  {(tools.length > 0 || message.parts.some((part) => part.type === "reasoning")) && (
+                    <Trace>
+                      {message.parts.some((part) => part.type === "reasoning") && (
+                        <TraceLine status={running && tools.length === 0 ? "running" : undefined}>
+                          <TraceIcon>
+                            <BrainIcon />
+                          </TraceIcon>
+                          <TraceTitle>فکر کردن</TraceTitle>
+                        </TraceLine>
+                      )}
+                      {tools.map((part) => (
+                        <ToolLine key={part.toolCallId} part={part} running={running} run={run} />
+                      ))}
+                    </Trace>
+                  )}
+                  {message.parts.map((part, i) => (part.type === "text" && part.text ? <Markdown key={i} text={part.text} sources={offered} /> : null))}
+                  {!cited.size && offered.size > 0 && (
+                    <TraceCollapsible>
+                      <TraceCollapsibleTrigger>پست‌های بررسی‌شده (بدون ارجاع مشخص)</TraceCollapsibleTrigger>
+                      <TraceCollapsibleContent>
+                      {Array.from(offered.values(), item => (
+                        <a key={item.id} className="block underline" target="_blank" rel="noreferrer" href={`/channels/posts/${item.id}`}>{item.source}</a>
+                      ))}
+                      </TraceCollapsibleContent>
+                    </TraceCollapsible>
+                  )}
+                  {!running && (
+                    <MessageFooter className="gap-1 px-0">
+                      {copyText && <Button type="button" variant="ghost" size="icon-sm" aria-label="کپی پاسخ" title="کپی پاسخ"
+                        onClick={() => copyMessage(copyText)}><CopyIcon /></Button>}
+                      {message === messages.at(-1) && lastUser && !busy && !error && !editing && <RetryButton retry={retry} />}
+                    </MessageFooter>
+                  )}
+                </MessageContent>
+              </Message>
+            </div>
+          );
+        })}
+        {waiting && (
+          <TraceLine status="running">
+            <TraceTitle><WaitStatus label={progress} /></TraceTitle>
+          </TraceLine>
+        )}
+        {error && (
+          <div className="grid justify-items-start gap-1">
+            <p className="text-sm text-destructive" role="alert">{error.message || "دستیار جواب نداد."}</p>
+            {lastUser && !busy && !editing && <RetryButton retry={retry} />}
+          </div>
+        )}
+      </MessageScroller>
 
       <form
         ref={formRef}
-        className="mx-auto w-full max-w-3xl"
+        className={`mx-auto w-full max-w-3xl rounded-2xl transition-colors ${isDragging ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : ""}`}
         onSubmit={(event) => {
           event.preventDefault();
-          submit(text);
+          submitTokens(composer.getValue());
         }}
       >
         <input
           ref={fileInput}
           type="file"
           multiple
-          accept=".xlsx,image/png,image/jpeg,image/webp"
-          className="sr-only"
+          accept="image/png,image/jpeg,image/webp,image/avif,.xlsx"
+          className="hidden"
           tabIndex={-1}
-          onChange={(event) => setFiles(event.target.files)}
+          onChange={(event) => {
+            const selected = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (selected.length > 0) void addFiles(selected);
+          }}
         />
         <InputGroup>
-          {files && files.length > 0 && (
-            <InputGroupAddon align="block-start" className="flex-wrap">
-              {Array.from(files).map((file) => (
-                <Attachment key={file.name} size="sm">
-                  <AttachmentMedia>{file.type.startsWith("image/") ? <ImageIcon /> : <FileSpreadsheetIcon />}</AttachmentMedia>
-                  <AttachmentContent>
-                    <AttachmentTitle>{file.name}</AttachmentTitle>
-                  </AttachmentContent>
-                  <AttachmentActions>
-                    <AttachmentAction aria-label={`حذف ${file.name}`} onClick={() => setFiles(null)}>
-                      <XIcon />
-                    </AttachmentAction>
-                  </AttachmentActions>
-                </Attachment>
-              ))}
-            </InputGroupAddon>
-          )}
-          <InputGroupTextarea
-            aria-label="متن پیام"
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder="بپرسید، یا خروجی اکسل و اسکرین‌شات پرتفوی را بفرستید…"
-            className="p-3"
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                formRef.current?.requestSubmit();
-              }
-            }}
+          {attachments.length > 0 && (() => {
+            const previewItems: LightboxImageItem[] = attachments.flatMap((item) => {
+              const src = item.previewUrl ?? item.url;
+              if (!item.mediaType.startsWith("image/") || !src) return [];
+              return [{ itemId: item.id, url: src, mediaType: item.mediaType, filename: item.filename, label: item.filename }];
+            });
+            return (
+              <InputGroupAddon align="block-start" className="cursor-default flex-wrap gap-2">
+                <ImageLightbox items={previewItems}>
+                  {attachments.map((item) => {
+                    const isImage = item.mediaType.startsWith("image/");
+                    const src = item.previewUrl ?? item.url;
+                    return (
+                      <Attachment key={item.id} size="sm" state={item.status === "uploading" ? "uploading" : "done"}>
+                        {isImage && src ? (
+                          <ImageLightboxTrigger
+                            itemId={item.id}
+                            aria-label={`بزرگ‌نمایی ${item.filename}`}
+                            className="cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                          >
+                            {({ imageRef }) => (
+                              <AttachmentMedia variant="image" className="ring-1 ring-border/60">
+                                {/* oxlint-disable-next-line next/no-img-element -- local blob preview or /api/files/ redirect */}
+                                <img ref={imageRef} src={src} alt={item.filename} className="size-full object-cover" />
+                                {item.status === "uploading" && (
+                                  <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
+                                    <Spinner className="size-4" />
+                                  </span>
+                                )}
+                              </AttachmentMedia>
+                            )}
+                          </ImageLightboxTrigger>
+                        ) : (
+                          <AttachmentMedia variant="icon">
+                            {item.status === "uploading" ? (
+                              <Spinner className="size-4" />
+                            ) : isImage ? (
+                              <ImageIcon />
+                            ) : (
+                              <FileSpreadsheetIcon />
+                            )}
+                          </AttachmentMedia>
+                        )}
+                        <AttachmentContent>
+                          <AttachmentTitle>{item.filename}</AttachmentTitle>
+                        </AttachmentContent>
+                        <AttachmentActions>
+                          <AttachmentAction className="cursor-pointer" aria-label={`حذف ${item.filename}`} onClick={() => removeAttachment(item.id)}>
+                            <XIcon />
+                          </AttachmentAction>
+                        </AttachmentActions>
+                      </Attachment>
+                    );
+                  })}
+                </ImageLightbox>
+              </InputGroupAddon>
+            );
+          })()}
+          <ChatComposerInput
+            controller={composer}
+            anchorRef={formRef}
+            disabled={busy}
+            placeholder="بپرسید، @ برای ارجاع، / برای دستورها…"
+            onValueChange={setComposerValue}
+            onSubmit={submitTokens}
+            onPasteFiles={(files) => void addFiles(files)}
           />
           <InputGroupAddon align="block-end">
             <InputGroupButton size="icon-sm" variant="outline" className="rounded-full" aria-label="پیوست فایل" onClick={() => fileInput.current?.click()}>
               <PaperclipIcon />
             </InputGroupButton>
-            <VoiceInput disabled={busy} onTranscript={(draft) => setText((current) => current.trim() ? `${current}\n${draft}` : draft)} />
+            <VoiceInput
+              disabled={busy}
+              onTranscript={(draft) => {
+                const current = composer.getLabel();
+                composer.insert(current.trim() ? `\n${draft}` : draft, { at: "end" });
+                composer.focus({ at: "end" });
+              }}
+            />
             {busy ? (
               <InputGroupButton size="icon-sm" variant="default" className="ms-auto rounded-full" aria-label="توقف" onClick={() => {
                 turn.current?.abort();
@@ -520,7 +872,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
                 variant="default"
                 className="ms-auto rounded-full"
                 aria-label="ارسال"
-                disabled={!!editing || (!text.trim() && !files?.length)}
+                disabled={!!editing || uploadingCount > 0 || (!hasComposerContent && readyAttachments.length === 0)}
               >
                 <ArrowUpIcon />
               </InputGroupButton>
@@ -529,5 +881,20 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
         </InputGroup>
       </form>
     </div>
+  );
+}
+
+function WaitStatus({ label }: { label: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <span>
+      <output>{label}…</output>
+      <span aria-hidden="true"> {seconds.toLocaleString("fa-IR")} ثانیه</span>
+    </span>
   );
 }

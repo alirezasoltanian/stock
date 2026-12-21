@@ -1,4 +1,4 @@
-import { createAgentUIStreamResponse, createUIMessageStream, createUIMessageStreamResponse, type UIMessage } from "ai";
+import { createAgentUIStream, createUIMessageStream, createUIMessageStreamResponse, type UIMessage } from "ai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -7,7 +7,18 @@ import { appActionName, appActionResult } from "@/lib/agent/app-actions";
 import { navigationCommand } from "@/lib/agent/navigation-command";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { fileKeyOf, forModel, storeAttachments } from "@/lib/chat/attachments";
-import { loadMessages, saveMessages } from "@/lib/chat/conversations";
+import {
+  createConversation,
+  findConversationAccess,
+  loadMessages,
+  provisionalTitleFrom,
+  saveMessages,
+  updateConversationTitle,
+} from "@/lib/chat/conversations";
+import { chatDirectivesSchema } from "@/lib/chat/directives";
+import { buildDirectivesPrompt } from "@/lib/chat/directives-prompt";
+import { optionalContext } from "@/lib/chat/optional-context";
+import { generateConversationTitle } from "@/lib/chat/title";
 import { loadWorkspaceMcpTools } from "@/lib/connectors/service";
 import { liveSources } from "@/lib/market/sources";
 import { loadActiveMemoryPrompt } from "@/lib/memory/service";
@@ -20,6 +31,7 @@ const body = z.object({
   id: z.uuid(),
   replay: z.enum(["edit", "retry"]).optional(),
   currentPage: z.string().regex(/^\/[a-zA-Z0-9/_-]*$/).max(200).optional(),
+  directives: chatDirectivesSchema.optional(),
   message: z.object({
     id: z.string().min(1),
     role: z.enum(["user", "assistant"]),
@@ -65,12 +77,17 @@ export async function POST(request: Request) {
   const parsed = body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "درخواست نامعتبر است." }, { status: 400 });
 
-  const { id, message, currentPage, replay } = parsed.data;
-  const history = await loadMessages(member, id).catch(() => null);
+  const { id, message, currentPage, replay, directives } = parsed.data;
+  const continued = message.role === "assistant";
+  const access = await findConversationAccess(member, id);
+  if (access === "forbidden") return NextResponse.json({ error: "گفتگو پیدا نشد." }, { status: 404 });
+  const existedChat = access === "owned";
+  if (!existedChat && (continued || replay)) return NextResponse.json({ error: "گفتگو پیدا نشد." }, { status: 404 });
+
+  const history = existedChat ? await loadMessages(member, id).catch(() => null) : [];
   if (!history) return NextResponse.json({ error: "گفتگو پیدا نشد." }, { status: 404 });
 
   let stored: { message: UIMessage; inline: Map<string, string> };
-  const continued = message.role === "assistant";
   const lastUser = history.findLastIndex((entry) => entry.role === "user");
   const existing = history.findIndex((entry) => entry.id === message.id);
   const replaying = replay && !continued && existing !== -1;
@@ -104,14 +121,23 @@ export async function POST(request: Request) {
       }
       stored = { message: { ...saved, parts }, inline };
     } else {
-      stored = await storeAttachments(message as unknown as UIMessage, (file) =>
-        fileStorage().put({ ...file, workspaceId: ctx.organizationId }),
+      stored = await storeAttachments(
+        message as unknown as UIMessage,
+        (file) => fileStorage().put({ ...file, workspaceId: ctx.organizationId }),
+        { workspaceId: ctx.organizationId, read: (key) => fileStorage().read(key) },
       );
     }
   } catch (error) {
     return NextResponse.json({ error: (error as Error).message }, { status: 400 });
   }
   const transcript = [...previous.filter((entry) => entry.id !== stored.message.id), stored.message];
+  const provisionalTitle = !existedChat ? (provisionalTitleFrom(stored.message) ?? "گفتگوی تازه") : null;
+  let titlePromise: Promise<string | null> | null = null;
+  if (!existedChat) {
+    // Start AI title generation in parallel without blocking TTFT; only create the row after validation succeeded.
+    titlePromise = generateConversationTitle(stored.message);
+    await createConversation(member, "web", { id, title: provisionalTitle });
+  }
   await saveMessages(member, id, [stored.message], "web", replacedReplies);
 
   if (continued && getNavigation(history[lastUser])) {
@@ -147,31 +173,96 @@ export async function POST(request: Request) {
     });
   }
 
-  const [memoryPrompt, skillPrompt, mcp] = await Promise.all([
-    loadActiveMemoryPrompt(ctx),
-    buildSkillIndexPrompt(ctx),
-    loadWorkspaceMcpTools(ctx),
-  ]);
-  const extraPrompt = [memoryPrompt, skillPrompt].filter(Boolean).join("\n\n");
-
-  return createAgentUIStreamResponse({
-    agent: createAssistant(ctx, liveSources, currentPage, continued, extraPrompt, mcp.tools),
-    uiMessages: forModel(transcript, stored.inline),
-    originalMessages: transcript as AssistantMessage[],
-    generateMessageId: () => crypto.randomUUID(),
-    abortSignal: request.signal,
-    onEnd: async ({ responseMessage }) => {
-      try {
-        await saveMessages(member, id, [responseMessage]);
-      } finally {
-        await mcp.close();
-      }
-    },
-    onError: (error) => {
-      void mcp.close();
-      console.error("[chat] model request failed", error instanceof Error ? error.name : "UnknownError");
-      if (isGatewayAccessError(error)) return "سرور اجازهٔ اتصال به گیت‌وی دستیار را ندارد.";
-      return "دستیار جواب نداد. دوباره امتحان کنید.";
-    },
+  return createUIMessageStreamResponse({
+    headers: { "X-Accel-Buffering": "no" },
+    stream: createUIMessageStream({
+      onError: (error) => error instanceof Error && error.name === "TimeoutError"
+        ? "آماده‌سازی حافظه و ابزارها بیش از ۳۰ ثانیه طول کشید. دوباره امتحان کنید."
+        : "آماده‌سازی گفتگو انجام نشد. دوباره امتحان کنید.",
+      execute: async ({ writer }) => {
+        let streamClosed = false;
+        if (provisionalTitle) {
+          writer.write({ type: "data-chat-title", transient: true, data: { id, title: provisionalTitle } });
+        }
+        if (titlePromise) {
+          void titlePromise.then(async (aiTitle) => {
+            if (!aiTitle || aiTitle === provisionalTitle) return;
+            await updateConversationTitle(member, id, aiTitle).catch(() => {});
+            if (!streamClosed) {
+              try {
+                writer.write({ type: "data-chat-title", transient: true, data: { id, title: aiTitle } });
+              } catch {
+                // Stream already closed; DB title is still updated.
+              }
+            }
+          });
+        }
+        writer.write({ type: "data-progress", transient: true, data: "context" });
+        const started = Date.now();
+        const connectors = optionalContext(loadWorkspaceMcpTools(ctx), {
+          tools: {}, close: async () => {},
+        }).then((result) => {
+          if (Date.now() - started > 5000) console.warn("[chat] slow connector setup (ms)", Date.now() - started);
+          return result;
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let ready = false;
+        try {
+          const [memoryPrompt, skillPrompt, directivesPrompt, mcp] = await Promise.race([
+            Promise.all([
+              loadActiveMemoryPrompt(ctx),
+              optionalContext(buildSkillIndexPrompt(ctx), ""),
+              buildDirectivesPrompt(ctx, directives),
+              connectors,
+            ]),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new DOMException("Chat setup", "TimeoutError")), 30000);
+            }),
+          ]);
+          ready = true;
+          clearTimeout(timer);
+          const extraPrompt = [memoryPrompt, skillPrompt, directivesPrompt].filter(Boolean).join("\n\n");
+          if (request.signal.aborted) return;
+          writer.write({ type: "data-progress", transient: true, data: "model" });
+          const stream = await createAgentUIStream({
+            agent: createAssistant(
+              member, liveSources, currentPage, continued, extraPrompt, mcp.tools,
+              stored.inline.size > 0 ? "vision" : "agent",
+              id,
+              request.signal,
+            ),
+            uiMessages: forModel(transcript, stored.inline),
+            originalMessages: transcript as AssistantMessage[],
+            generateMessageId: () => crypto.randomUUID(),
+            abortSignal: request.signal,
+            timeout: { firstChunkMs: 60000, chunkMs: 60000, totalMs: 240000 },
+            onEnd: async ({ responseMessage }) => {
+              await saveMessages(member, id, [responseMessage]);
+            },
+            onError: (error) => {
+              console.error("[chat] model request failed", error instanceof Error ? error.name : "UnknownError");
+              if (isGatewayAccessError(error)) return "سرور اجازهٔ اتصال به گیت‌وی دستیار را ندارد.";
+              if (error instanceof Error && error.name === "TimeoutError") return "زمان انتظار برای مدل تمام شد. دوباره امتحان کنید.";
+              return "دستیار جواب نداد. دوباره امتحان کنید.";
+            },
+          });
+          await stream.pipeTo(new WritableStream({
+            write(chunk) {
+              if (chunk.type === "abort" && !request.signal.aborted) {
+                writer.write({ type: "error", errorText: "زمان انتظار برای مدل تمام شد. دوباره امتحان کنید." });
+              } else {
+                writer.write(chunk);
+              }
+            },
+          }));
+        } finally {
+          streamClosed = true;
+          clearTimeout(timer);
+          const cleanup = connectors.then((mcp) => mcp.close(), () => undefined)
+            .catch(() => console.warn("[chat] connector cleanup failed"));
+          if (ready) await cleanup;
+        }
+      },
+    }),
   });
 }

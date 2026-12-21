@@ -5,7 +5,7 @@ import { BrainIcon, MessageSquarePlusIcon, SendIcon } from "lucide-react";
 import { BaleLinkCard } from "@/components/assistant/bale-link-card";
 import { MemoryPanel } from "@/components/assistant/memory-panel";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
@@ -14,8 +14,6 @@ import { listConversations } from "@/lib/chat/conversations";
 import { tehranDate } from "@/lib/dates";
 import { formatJalali } from "@/lib/format";
 import { listMemories } from "@/lib/memory/service";
-
-import { newConversationAction } from "./actions";
 
 export const metadata: Metadata = { title: "دستیار" };
 
@@ -36,11 +34,9 @@ export default async function AssistantPage() {
           <h1 className="text-2xl font-bold">دستیار</h1>
           <p className="text-sm text-muted-foreground">هر گفتگو کانتکست خودش را دارد؛ برای موضوع تازه، گفتگوی تازه بسازید.</p>
         </div>
-        <form action={newConversationAction}>
-          <Button type="submit">
-            <MessageSquarePlusIcon /> گفتگوی تازه
-          </Button>
-        </form>
+        <Link href="/assistant/new" className={buttonVariants()}>
+          <MessageSquarePlusIcon /> گفتگوی تازه
+        </Link>
       </div>
       {conversations.length > 0 && (
         <Card>

@@ -6,6 +6,12 @@ For user-interface work, first look for a matching component in `src/components/
 
 Before using or adding UI SDK components, follow the `ui-sdk` skill if installed and read `node_modules/@ui-sdk/react/docs/llms.txt`. When creating a custom UI SDK component or behavior, find the relevant heading in `node_modules/@ui-sdk/react/docs/core.md` and read `node_modules/@ui-sdk/react/docs/rendering.md`.
 
+# Next.js App Router conventions
+
+Keep the existing project layout authoritative: domain logic and data reads live in `src/lib/<domain>/` (shared with the `tsx` worker, API routes, and agent tools, so keep `src/lib/` runtime-neutral without `import "server-only"`), UI components in `src/components/<domain>/`, and Server Actions in `src/app/(app)/*-actions.ts` (or route-local `actions.ts`).
+
+Use the `nextjs-app-architecture` skill for page composition (synchronous pages, page-owned `<Suspense>` boundaries, co-located skeletons), Server/Client leaf boundaries, form/UX interaction patterns, and route audits — keeping the layout above authoritative over `src/features/`. Apply its `cacheComponents` rules (`'use cache'`, `cacheTag`, `updateTag`) only when `cacheComponents: true` is enabled in `next.config.ts`.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 # This is NOT the Next.js you know

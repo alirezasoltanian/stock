@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { toast } from "@/components/ui/toast";
 
@@ -7,6 +8,7 @@ import type { ActionResult } from "@/app/(app)/portfolio-actions";
 
 /** Runs a server action, shows a toast, and calls `onDone` when it succeeded. */
 export function useAction() {
+  const router = useRouter();
   const [pending, startTransition] = useTransition();
 
   const execute = <T extends ActionResult<Record<string, unknown>>>(
@@ -18,6 +20,7 @@ export function useAction() {
       if (result.ok) {
         toast.success(success);
         onDone?.(result as Extract<T, { ok: true }>);
+        router.refresh();
       } else {
         toast.error(result.error);
       }

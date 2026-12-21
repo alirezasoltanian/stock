@@ -17,6 +17,7 @@ import {
   expireProposals,
   getProposal,
   rejectProposal,
+  summarizeProposalRow,
   updateCashMove,
   updateOpeningImport,
   updateTradeImport,
@@ -343,5 +344,85 @@ describe("cash move proposals", () => {
       source: "proposal",
     });
     expect((await getProposal(ws(), id)).status).toBe("applied");
+  });
+
+  it("summarizes proposals for quick approval vs review", () => {
+    const now = new Date("2026-12-17T10:00:00Z");
+    const expiresAt = new Date("2026-12-18T10:00:00Z");
+    const accId = "11111111-1111-4111-8111-111111111111";
+
+    const cleanCash = summarizeProposalRow({
+      id: "p1",
+      kind: "cash_move",
+      title: "واریز ۱۰۲٬۰۰۰٬۰۰۰ تومان",
+      status: "pending",
+      payload: {
+        accountId: accId,
+        source: "agent",
+        moves: [{ kind: "deposit", date: "2026-12-16", amountRial: "1020000000", strategyTags: [], note: "", excluded: false }],
+        warnings: [],
+      },
+      createdAt: now,
+      expiresAt,
+    });
+    expect(cleanCash.canQuickApprove).toBe(true);
+    expect(cleanCash.accountId).toBe(accId);
+    expect(cleanCash.reviewHint).toBeNull();
+
+    const warnedTrade = summarizeProposalRow({
+      id: "p2",
+      kind: "trade_import",
+      title: "خرید ۴۰٬۰۰۰ ثمسکن",
+      status: "pending",
+      payload: {
+        accountId: accId,
+        source: "agent",
+        trades: [
+          {
+            symbol: "ثمسکن",
+            status: "resolved",
+            insCode: "9999",
+            name: "سرمایه گذاری مسکن",
+            candidates: [],
+            side: "buy",
+            date: "2026-12-16",
+            quantity: "40000",
+            priceRial: "5000",
+            feeRial: null,
+            taxRial: null,
+            strategyTags: [],
+            note: "",
+            checkWarning: "قیمت با پایانی اختلاف دارد",
+            excluded: false,
+          },
+        ],
+        warnings: [],
+      },
+      createdAt: now,
+      expiresAt,
+    });
+    expect(warnedTrade.canQuickApprove).toBe(false);
+    expect(warnedTrade.reviewHint).toBe("دارای هشدار پیش از ثبت");
+
+    const opening = summarizeProposalRow({
+      id: "p3",
+      kind: "opening_import",
+      title: "تراز افتتاحیه",
+      status: "pending",
+      payload: {
+        accountId: accId,
+        source: "mofid_excel",
+        date: "2026-12-16",
+        cashRial: null,
+        positions: [],
+        entitlements: [],
+        expectedTotalValueRial: null,
+        warnings: [],
+      },
+      createdAt: now,
+      expiresAt,
+    });
+    expect(opening.canQuickApprove).toBe(false);
+    expect(opening.reviewHint).toBeNull();
   });
 });

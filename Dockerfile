@@ -38,8 +38,8 @@ CMD ["node", "server.js"]
 # Background jobs and, from phase 3, the Bale bot.
 FROM deps AS worker
 ENV NODE_ENV=production
-COPY tsconfig.json ./
-COPY src ./src
-RUN groupadd --system app && useradd --system --gid app app && chown -R app:app /app
+RUN groupadd --system app && useradd --system --gid app app
+COPY --chown=app:app tsconfig.json ./
+COPY --chown=app:app src ./src
 USER app
 CMD ["node_modules/.bin/tsx", "src/worker/index.ts"]

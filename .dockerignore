@@ -1,9 +1,13 @@
 .git
 .next
+.data
+.pnpm-store
 node_modules
 .env*
 .agent-secrets
 .agents
 .claude
 coverage
+output
+my-stock-bridge
 *.tsbuildinfo

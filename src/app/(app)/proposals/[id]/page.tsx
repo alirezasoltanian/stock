@@ -7,6 +7,7 @@ import { AlertTriangleIcon, GiftIcon, ShieldAlertIcon } from "lucide-react";
 import { CashProposalReview } from "@/components/import/cash-proposal-review";
 import { ProposalReview } from "@/components/import/proposal-review";
 import { TradeProposalReview } from "@/components/import/trade-proposal-review";
+import { TransferProposalReview } from "@/components/import/transfer-proposal-review";
 import { proposalStatusLabels as statusLabels } from "@/components/import/status";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -14,8 +15,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { instrument } from "@/db/schema";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { accountCapitalSnapshot } from "@/lib/capital/overview";
+import { listCapitalSources } from "@/lib/capital/service";
 import { isoToJalali } from "@/lib/dates";
-import { formatNumberFa, formatRial, formatToman } from "@/lib/format";
+import { formatJalali, formatNumberFa, formatRial, formatToman } from "@/lib/format";
 import { evaluatePersonalRules } from "@/lib/journal/rules-engine";
 import { buildPortfolioRuleSnapshot, listPersonalRules } from "@/lib/journal/service";
 import { liveSources } from "@/lib/market/sources";
@@ -30,7 +33,26 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
   const item = await getProposal(ctx, id).catch(() => null);
   if (!item) notFound();
 
-  const account = (await listAccounts(ctx)).find((row) => row.id === item.payload.accountId);
+  const [accounts, capitalSources, capitalSnap] = await Promise.all([
+    listAccounts(ctx),
+    listCapitalSources(ctx, { includeArchived: true }),
+    accountCapitalSnapshot(ctx, item.payload.accountId),
+  ]);
+  const accountById = new Map(accounts.map((row) => [row.id, row]));
+  const sourceNameById = new Map(capitalSources.map((row) => [row.id, row.name]));
+  const sourceOptions = capitalSnap.sources.map((s) => ({
+    sourceId: s.sourceId,
+    name: s.name,
+    isUnallocated: s.isUnallocated,
+    cashRial: s.cashRial.toString(),
+  }));
+  const holdersByInsCode = Object.fromEntries(
+    Object.entries(capitalSnap.holdersByInsCode).map(([code, list]) => [
+      code,
+      list.map((h) => ({ sourceId: h.sourceId, name: h.name, isUnallocated: h.isUnallocated, quantity: h.quantity.toString() })),
+    ]),
+  );
+  const account = accountById.get(item.payload.accountId);
   const expired = item.status === "pending" && item.expiresAt <= new Date();
   const status = expired ? "expired" : item.status;
   const editable = status === "pending" && roleCan(workspace.role, { proposal: ["approve"] });
@@ -75,6 +97,56 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
     </>
   );
 
+  if (item.kind === "transfer") {
+    const { payload } = item;
+    const transferKindLabels: Record<typeof payload.transferKind, string> = {
+      broker_cash: "انتقال نقد بین کارگزاری‌ها",
+      broker_share: "انتقال سهم (تغییر کارگزار ناظر)",
+      source_cash: "انتقال داخلی نقد بین منابع",
+      source_share: "انتقال داخلی سهم بین منابع",
+    };
+    const fromAcc = accountById.get(payload.fromAccountId);
+    const toAcc = payload.toAccountId ? accountById.get(payload.toAccountId) : undefined;
+    const isShare = payload.transferKind === "broker_share" || payload.transferKind === "source_share";
+    const assetSummary = isShare
+      ? `${formatNumberFa(payload.quantity ?? 0n)} سهم ${payload.symbol || payload.insCode || ""}`
+      : formatToman(payload.amountRial ?? 0n);
+
+    return (
+      <>
+        {header}
+        <Card>
+          <CardHeader>
+            <CardTitle>جزئیات انتقال</CardTitle>
+            <CardDescription>با تأیید، انتقال بدون سود/زیان ساختگی و با حفظ بهای تمام‌شده و منابع سرمایه ثبت می‌شود.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <TransferProposalReview
+              proposalId={item.id}
+              editable={editable}
+              details={{
+                kindLabel: transferKindLabels[payload.transferKind],
+                fromAccount: fromAcc ? `${fromAcc.holderName} · ${fromAcc.brokerName}` : payload.fromAccountId,
+                toAccount: toAcc ? `${toAcc.holderName} · ${toAcc.brokerName}` : null,
+                dateJalali: formatJalali(payload.date),
+                arrivalDateJalali: payload.arrivalDate ? formatJalali(payload.arrivalDate) : null,
+                assetSummary,
+                fromSource: payload.fromSourceId ? (sourceNameById.get(payload.fromSourceId) ?? payload.fromSourceName) : payload.fromSourceName || null,
+                toSource: payload.toSourceId ? (sourceNameById.get(payload.toSourceId) ?? payload.toSourceName) : payload.toSourceName || null,
+                allocations: payload.allocations.map((a) => {
+                  const label = (a.capitalSourceId ? sourceNameById.get(a.capitalSourceId) : null) ?? a.sourceName;
+                  const amount = a.quantity ? `${formatNumberFa(a.quantity)} سهم` : a.amountRial ? formatToman(a.amountRial) : "";
+                  return amount ? `${label} (${amount})` : label;
+                }),
+                note: payload.note,
+              }}
+            />
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
+
   if (item.kind === "cash_move") {
     const included = item.payload.moves.filter((move) => !move.excluded);
     const inflow = included.filter((move) => move.kind !== "withdrawal").reduce((sum, move) => sum + move.amountRial, 0n);
@@ -113,11 +185,17 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
             <CashProposalReview
               proposalId={item.id}
               editable={editable}
+              sources={sourceOptions}
               moves={item.payload.moves.map((move) => ({
                 kind: move.kind,
                 date: isoToJalali(move.date),
                 amountRial: move.amountRial.toString(),
                 strategyTags: move.strategyTags.join("، "),
+                allocations: move.allocations.map((a) => ({
+                  capitalSourceId: a.capitalSourceId,
+                  sourceName: (a.capitalSourceId ? sourceNameById.get(a.capitalSourceId) : null) ?? a.sourceName,
+                  value: a.amountRial?.toString() ?? "",
+                })),
                 note: move.note,
                 excluded: move.excluded,
               }))}
@@ -225,6 +303,8 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
             <TradeProposalReview
               proposalId={item.id}
               editable={editable}
+              sources={sourceOptions}
+              holdersByInsCode={holdersByInsCode}
               trades={item.payload.trades.map((trade) => ({
                 symbol: trade.symbol,
                 status: trade.status,
@@ -236,6 +316,11 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
                 quantity: trade.quantity.toString(),
                 priceRial: trade.priceRial.toString(),
                 strategyTags: trade.strategyTags.join("، "),
+                allocations: trade.allocations.map((a) => ({
+                  capitalSourceId: a.capitalSourceId,
+                  sourceName: (a.capitalSourceId ? sourceNameById.get(a.capitalSourceId) : null) ?? a.sourceName,
+                  value: a.quantity?.toString() ?? "",
+                })),
                 note: trade.note,
                 checkWarning: trade.checkWarning,
                 excluded: trade.excluded,

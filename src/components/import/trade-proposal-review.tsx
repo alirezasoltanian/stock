@@ -6,6 +6,7 @@ import { AlertTriangleIcon, CheckIcon, XIcon } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 
 import { decideProposalAction, editTradeImportAction, type ActionResult } from "@/app/(app)/import-actions";
+import type { AccountSourceOption, SymbolHolderOption } from "@/components/capital/account-capital-dialogs";
 import { OptionSelect } from "@/components/option-select";
 import { InstrumentPicker } from "@/components/portfolio/instrument-picker";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +15,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatNumberFa } from "@/lib/format";
+
+import { ProposalAllocationButton, type ProposalAllocationView } from "./proposal-allocation-button";
 
 export type ReviewTrade = {
   symbol: string;
@@ -26,6 +29,7 @@ export type ReviewTrade = {
   quantity: string;
   priceRial: string;
   strategyTags: string;
+  allocations?: ProposalAllocationView[];
   note: string;
   checkWarning: string | null;
   excluded: boolean;
@@ -47,12 +51,16 @@ function TradeRow({
   index,
   editable,
   pending,
+  sources,
+  holdersByInsCode,
   onEdit,
 }: {
   trade: ReviewTrade;
   index: number;
   editable: boolean;
   pending: boolean;
+  sources: AccountSourceOption[];
+  holdersByInsCode: Record<string, SymbolHolderOption[]>;
   onEdit: (change: Parameters<typeof editTradeImportAction>[0]["trades"][number]) => void;
 }) {
   const [dateText, setDateText] = useState(trade.date);
@@ -89,6 +97,31 @@ function TradeRow({
           {statusBadge[trade.status]}
           {trade.status === "resolved" && trade.name && <span className="text-xs text-muted-foreground">{trade.name}</span>}
         </div>
+        <ProposalAllocationButton
+          mode="quantity"
+          totalValue={qtyText}
+          description={`${trade.side === "buy" ? "خرید" : "فروش"} ${trade.symbol} (${trade.date})`}
+          editable={editable}
+          pending={pending}
+          sources={sources}
+          symbolHolders={trade.side === "sell" && trade.insCode ? (holdersByInsCode[trade.insCode] ?? []) : undefined}
+          allocations={trade.allocations ?? []}
+          hint={
+            trade.side === "sell"
+              ? "اگر این سهم بین چند منبع سرمایه تقسیم شده، قبل از تأیید مشخص کنید فروش از کدام منبع باشد."
+              : "می‌توانید کل خرید یا بخشی از آن را به یک یا چند منبع سرمایه نسبت دهید."
+          }
+          onSave={(slices) =>
+            onEdit({
+              index,
+              allocations: slices.map((s) => ({
+                capitalSourceId: s.capitalSourceId,
+                sourceName: s.sourceName,
+                quantity: s.value,
+              })),
+            })
+          }
+        />
         {trade.checkWarning && (
           <p className="mt-1 flex items-start gap-1 text-xs text-amber-700 dark:text-amber-400">
             <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
@@ -177,10 +210,14 @@ export function TradeProposalReview({
   proposalId,
   editable,
   trades,
+  sources = [],
+  holdersByInsCode = {},
 }: {
   proposalId: string;
   editable: boolean;
   trades: ReviewTrade[];
+  sources?: AccountSourceOption[];
+  holdersByInsCode?: Record<string, SymbolHolderOption[]>;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -219,6 +256,8 @@ export function TradeProposalReview({
               index={index}
               editable={editable}
               pending={pending}
+              sources={sources}
+              holdersByInsCode={holdersByInsCode}
               onEdit={(change) => run(() => editTradeImportAction({ proposalId, trades: [change] }))}
             />
           ))}

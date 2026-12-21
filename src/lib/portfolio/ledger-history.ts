@@ -17,6 +17,8 @@ export type LedgerHistoryKind =
   | "withdrawal"
   | "dividend"
   | "bonus_issue"
+  | "transfer_out"
+  | "transfer_in"
   | "reversal";
 
 export type LedgerHistoryFilter = {

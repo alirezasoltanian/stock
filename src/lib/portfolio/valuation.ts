@@ -84,7 +84,7 @@ export function valueHoldings(
   };
 }
 
-const EXTERNAL_FLOWS = new Set(["opening_position", "opening_cash", "deposit", "withdrawal"]);
+const EXTERNAL_FLOWS = new Set(["opening_position", "opening_cash", "deposit", "withdrawal", "transfer_in", "transfer_out"]);
 
 function externalFlow(event: LedgerEvent, closeOnDay: (insCode: string) => bigint | undefined) {
   switch (event.kind) {
@@ -95,6 +95,12 @@ function externalFlow(event: LedgerEvent, closeOnDay: (insCode: string) => bigin
       return -event.amountRial;
     case "opening_position":
       return event.quantity * (closeOnDay(event.insCode) ?? event.priceRial);
+    case "transfer_in":
+      if (event.insCode && event.quantity) return event.quantity * (closeOnDay(event.insCode) ?? event.priceRial ?? 0n);
+      return event.amountRial ?? 0n;
+    case "transfer_out":
+      if (event.insCode && event.quantity) return -(event.quantity * (closeOnDay(event.insCode) ?? 0n));
+      return -(event.amountRial ?? 0n);
     default:
       return 0n;
   }
@@ -113,6 +119,7 @@ export type PerformanceDay = {
 /**
  * Daily net worth and time-weighted return over `dates` (sorted ISO dates).
  * `closes` maps instrument → date → close; missing days carry the last close forward.
+ * Matched inter-account transfers inside `entries` are treated as internal (including in-transit days).
  */
 export function dailyPerformance(
   entries: { date: string; event: LedgerEvent }[],
@@ -120,6 +127,31 @@ export function dailyPerformance(
   dates: string[],
 ): PerformanceDay[] {
   const sorted = [...entries].toSorted((a, b) => a.date.localeCompare(b.date));
+  const reversed = new Set(sorted.flatMap((entry) => (entry.event.kind === "reversal" ? [entry.event.reversesEntryId] : [])));
+  const active = sorted.filter((entry) => entry.event.kind !== "reversal" && !reversed.has(entry.event.id));
+
+  // Identify internal transfers whose both legs are inside this scope.
+  const outsByGroup = new Map<string, { date: string; event: Extract<LedgerEvent, { kind: "transfer_out" }> }>();
+  const insByGroup = new Map<string, { date: string; event: Extract<LedgerEvent, { kind: "transfer_in" }> }>();
+  for (const entry of active) {
+    if (entry.event.kind === "transfer_out" && entry.event.transferGroupId) {
+      outsByGroup.set(entry.event.transferGroupId, { date: entry.date, event: entry.event });
+    } else if (entry.event.kind === "transfer_in" && entry.event.transferGroupId) {
+      insByGroup.set(entry.event.transferGroupId, { date: entry.date, event: entry.event });
+    }
+  }
+  const internalGroups = new Set<string>();
+  const inTransitPairs: { outDate: string; inDate: string; outEvent: Extract<LedgerEvent, { kind: "transfer_out" }> }[] = [];
+  for (const [groupId, outLeg] of outsByGroup) {
+    const inLeg = insByGroup.get(groupId);
+    if (inLeg) {
+      internalGroups.add(groupId);
+      if (outLeg.date < inLeg.date) {
+        inTransitPairs.push({ outDate: outLeg.date, inDate: inLeg.date, outEvent: outLeg.event });
+      }
+    }
+  }
+
   const lastClose = new Map<string, bigint>();
   const series: PerformanceDay[] = [];
   let growth = 1;
@@ -131,15 +163,34 @@ export function dailyPerformance(
       if (close !== undefined) lastClose.set(insCode, close);
     }
 
-    const todays = sorted.filter((entry) => entry.date === date);
+    const todays = active.filter((entry) => entry.date === date);
     const flowRial = todays
-      .filter((entry) => EXTERNAL_FLOWS.has(entry.event.kind))
+      .filter((entry) => {
+        if (!EXTERNAL_FLOWS.has(entry.event.kind)) return false;
+        if (
+          (entry.event.kind === "transfer_in" || entry.event.kind === "transfer_out") &&
+          entry.event.transferGroupId &&
+          internalGroups.has(entry.event.transferGroupId)
+        ) {
+          return false;
+        }
+        return true;
+      })
       .reduce((sum, entry) => sum + externalFlow(entry.event, (insCode) => lastClose.get(insCode)), 0n);
 
     const state = replay(sorted.filter((entry) => entry.date <= date).map((entry) => entry.event));
     let netWorthRial = state.cashRial;
     for (const [insCode, position] of state.positions) {
       netWorthRial += position.quantity * (lastClose.get(insCode) ?? position.costRial / position.quantity);
+    }
+    for (const pair of inTransitPairs) {
+      if (pair.outDate <= date && date < pair.inDate) {
+        if (pair.outEvent.insCode && pair.outEvent.quantity) {
+          netWorthRial += pair.outEvent.quantity * (lastClose.get(pair.outEvent.insCode) ?? 0n);
+        } else if (pair.outEvent.amountRial) {
+          netWorthRial += pair.outEvent.amountRial;
+        }
+      }
     }
 
     if (previousWorth !== null && previousWorth > 0n) {

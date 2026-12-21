@@ -44,6 +44,15 @@ export const openingImportPayload = z.object({
 
 export type OpeningImportPayload = z.output<typeof openingImportPayload>;
 
+export const proposalAllocationItem = z.object({
+  capitalSourceId: z.uuid().nullable().default(null),
+  sourceName: z.string().default(""),
+  quantity: big.nullable().default(null),
+  amountRial: big.nullable().default(null),
+});
+
+export type ProposalAllocationItem = z.output<typeof proposalAllocationItem>;
+
 export const tradeImportItem = z.object({
   symbol: z.string(),
   status: z.enum(["resolved", "ambiguous", "unresolved"]),
@@ -58,6 +67,7 @@ export const tradeImportItem = z.object({
   feeRial: big.nullable().default(null),
   taxRial: big.nullable().default(null),
   strategyTags: z.array(z.string()).default([]),
+  allocations: z.array(proposalAllocationItem).default([]),
   note: z.string().default(""),
   /** Set when execution price is far from the latest market close (e.g. toman vs rial). */
   checkWarning: z.string().nullable().default(null),
@@ -77,7 +87,9 @@ export const cashMoveItem = z.object({
   kind: z.enum(["deposit", "withdrawal", "dividend"]),
   date: isoDate,
   amountRial: big,
+  insCode: z.string().nullable().default(null),
   strategyTags: z.array(z.string()).default([]),
+  allocations: z.array(proposalAllocationItem).default([]),
   note: z.string().default(""),
   excluded: z.boolean().default(false),
 });
@@ -91,7 +103,31 @@ export const cashMovePayload = z.object({
 
 export type CashMovePayload = z.output<typeof cashMovePayload>;
 
+export const transferPayload = z.object({
+  /** Equal to fromAccountId so generic proposal summaries keep a primary account reference. */
+  accountId: z.uuid(),
+  transferKind: z.enum(["broker_cash", "broker_share", "source_cash", "source_share"]),
+  fromAccountId: z.uuid(),
+  toAccountId: z.uuid().nullable().default(null),
+  date: isoDate,
+  arrivalDate: isoDate.nullable().default(null),
+  symbol: z.string().default(""),
+  insCode: z.string().nullable().default(null),
+  quantity: big.nullable().default(null),
+  amountRial: big.nullable().default(null),
+  fromSourceId: z.uuid().nullable().default(null),
+  fromSourceName: z.string().default(""),
+  toSourceId: z.uuid().nullable().default(null),
+  toSourceName: z.string().default(""),
+  allocations: z.array(proposalAllocationItem).default([]),
+  note: z.string().default(""),
+  warnings: z.array(z.string()).default([]),
+  source: z.enum(["agent", "manual"]).default("agent"),
+});
+
+export type TransferPayload = z.output<typeof transferPayload>;
+
 /** JSON-safe copy for the jsonb column. */
-export function serializePayload(payload: OpeningImportPayload | TradeImportPayload | CashMovePayload) {
+export function serializePayload(payload: OpeningImportPayload | TradeImportPayload | CashMovePayload | TransferPayload) {
   return JSON.parse(JSON.stringify(payload, (_key, value) => (typeof value === "bigint" ? value.toString() : value)));
 }

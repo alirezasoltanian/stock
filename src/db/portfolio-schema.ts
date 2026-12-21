@@ -111,9 +111,9 @@ export const instrumentKind = pgEnum("instrument_kind", [
   "bond",
   "other",
 ]);
-export const markets = ["tse", "ifb", "ime"] as const;
+export const markets = ["tse", "ifb", "ime", "irenex"] as const;
 const marketColumn = () => text("market", { enum: markets }).notNull();
-const marketCheck = (column: unknown) => sql`${column} in ('tse', 'ifb', 'ime')`;
+const marketCheck = (column: unknown) => sql`${column} in ('tse', 'ifb', 'ime', 'irenex')`;
 
 export const instrument = pgTable(
   "instrument",
@@ -213,6 +213,8 @@ export const ledgerKind = pgEnum("ledger_kind", [
   "withdrawal",
   "dividend",
   "bonus_issue",
+  "transfer_out",
+  "transfer_in",
   "reversal",
 ]);
 
@@ -235,11 +237,12 @@ export const ledgerEntry = pgTable(
     insCode: text("ins_code").references(() => instrument.insCode, { onDelete: "restrict" }),
     quantity: bigint("quantity", { mode: "bigint" }),
     priceRial: rial("price_rial"),
-    /** Cash amount for deposits, withdrawals, dividends and opening cash. */
+    /** Cash amount for deposits, withdrawals, dividends, opening cash, cash transfers, or exact cost on opening/transfer_in positions. */
     amountRial: rial("amount_rial"),
     feeRial: rial("fee_rial").notNull().default(sql`0`),
     taxRial: rial("tax_rial").notNull().default(sql`0`),
     reversesEntryId: uuid("reverses_entry_id"),
+    transferGroupId: uuid("transfer_group_id"),
     strategyTags: text("strategy_tags").array().notNull().default(sql`'{}'::text[]`),
     note: text("note"),
     source: ledgerSource("source").notNull().default("manual"),
@@ -249,6 +252,7 @@ export const ledgerEntry = pgTable(
   (t) => [
     index("ledger_account_idx").on(t.accountId, t.occurredOn, t.seq),
     index("ledger_org_idx").on(t.organizationId),
+    index("ledger_transfer_group_idx").on(t.transferGroupId),
     uniqueIndex("ledger_reversal_unique").on(t.reversesEntryId),
     check("ledger_quantity_positive", sql`${t.quantity} is null or ${t.quantity} > 0`),
     check("ledger_amounts_non_negative", sql`coalesce(${t.priceRial}, 0) >= 0 and coalesce(${t.amountRial}, 0) >= 0 and ${t.feeRial} >= 0 and ${t.taxRial} >= 0`),

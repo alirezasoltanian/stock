@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { CheckIcon, XIcon } from "lucide-react";
 
 import { decideProposalAction, editCashMoveAction, type ActionResult } from "@/app/(app)/import-actions";
+import type { AccountSourceOption } from "@/components/capital/account-capital-dialogs";
 import { OptionSelect } from "@/components/option-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,11 +14,14 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
 
+import { ProposalAllocationButton, type ProposalAllocationView } from "./proposal-allocation-button";
+
 export type ReviewCashMove = {
   kind: "deposit" | "withdrawal" | "dividend";
   date: string;
   amountRial: string;
   strategyTags: string;
+  allocations?: ProposalAllocationView[];
   note: string;
   excluded: boolean;
 };
@@ -39,12 +43,14 @@ function CashMoveRow({
   index,
   editable,
   pending,
+  sources,
   onEdit,
 }: {
   move: ReviewCashMove;
   index: number;
   editable: boolean;
   pending: boolean;
+  sources: AccountSourceOption[];
   onEdit: (change: Parameters<typeof editCashMoveAction>[0]["moves"][number]) => void;
 }) {
   const [dateText, setDateText] = useState(move.date);
@@ -118,6 +124,26 @@ function CashMoveRow({
           onChange={(event) => setNoteText(event.target.value)}
           onBlur={() => noteText !== move.note && onEdit({ index, note: noteText })}
         />
+        <ProposalAllocationButton
+          mode="amount"
+          totalValue={amountText}
+          description={`${kindLabels[move.kind]} در ${move.date}`}
+          editable={editable}
+          pending={pending}
+          sources={sources}
+          allocations={move.allocations ?? []}
+          hint="مشخص کنید این واریز، برداشت یا سود نقدی متعلق به کدام منبع سرمایه است."
+          onSave={(slices) =>
+            onEdit({
+              index,
+              allocations: slices.map((s) => ({
+                capitalSourceId: s.capitalSourceId,
+                sourceName: s.sourceName,
+                amountRial: s.value,
+              })),
+            })
+          }
+        />
       </TableCell>
     </TableRow>
   );
@@ -127,10 +153,12 @@ export function CashProposalReview({
   proposalId,
   editable,
   moves,
+  sources = [],
 }: {
   proposalId: string;
   editable: boolean;
   moves: ReviewCashMove[];
+  sources?: AccountSourceOption[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -166,6 +194,7 @@ export function CashProposalReview({
               index={index}
               editable={editable}
               pending={pending}
+              sources={sources}
               onEdit={(change) => run(() => editCashMoveAction({ proposalId, moves: [change] }))}
             />
           ))}

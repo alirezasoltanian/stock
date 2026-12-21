@@ -1,9 +1,16 @@
 import type { Metadata } from "next";
 import { inArray } from "drizzle-orm";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { GiftIcon } from "lucide-react";
 
+import {
+  AllocateEntryButton,
+  TransferDialog,
+  type AccountSourceOption,
+  type SymbolHolderOption,
+} from "@/components/capital/account-capital-dialogs";
 import { EntitlementsTable } from "@/components/import/entitlements-card";
 import { entitlementViews } from "@/components/import/entitlement-views";
 import { ImportCard, TradeScreenshotDialog } from "@/components/import/import-card";
@@ -15,6 +22,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { instrument } from "@/db/schema";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { accountCapitalSnapshot } from "@/lib/capital/overview";
 import { isoToJalali, tehranDate } from "@/lib/dates";
 import { formatJalali, formatNumberFa, formatRial, formatToman } from "@/lib/format";
 import { liveSources } from "@/lib/market/sources";
@@ -33,6 +41,8 @@ const kindLabels: Record<string, string> = {
   withdrawal: "برداشت",
   dividend: "سود نقدی",
   bonus_issue: "سهام جایزه",
+  transfer_out: "انتقال خروجی",
+  transfer_in: "انتقال ورودی",
   reversal: "برگشت",
 };
 
@@ -40,13 +50,15 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
   const { id } = await params;
   const { ctx, workspace } = await workspaceCtx();
   const canWrite = roleCan(workspace.role, { portfolio: ["write"] });
-  const account = (await listAccounts(ctx)).find((item) => item.id === id);
+  const allAccounts = await listAccounts(ctx);
+  const account = allAccounts.find((item) => item.id === id);
   if (!account) notFound();
 
-  const [entries, overview, pendingEntitlements] = await Promise.all([
+  const [entries, overview, pendingEntitlements, capitalSnap] = await Promise.all([
     loadEntries(ctx, [id]),
     portfolioOverview(ctx, liveSources, [id]),
     pendingEntitlementsWithValue(ctx, [id]),
+    accountCapitalSnapshot(ctx, id),
   ]);
   const insCodes = [...new Set(entries.flatMap((entry) => (entry.insCode ? [entry.insCode] : [])))];
   const symbols = new Map(
@@ -58,6 +70,23 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
   const hasOpening = entries.some((entry) => entry.kind.startsWith("opening_") && !reversed.has(entry.id));
   const today = isoToJalali(tehranDate());
   const { totals } = overview;
+
+  const otherAccounts = allAccounts
+    .filter((item) => item.id !== id)
+    .map((item) => ({ id: item.id, title: `${item.holderName} · ${item.brokerName}${item.label ? ` (${item.label})` : ""}` }));
+  const sourceOptions: AccountSourceOption[] = capitalSnap.sources.map((s) => ({
+    sourceId: s.sourceId,
+    name: s.name,
+    isUnallocated: s.isUnallocated,
+    cashRial: s.cashRial.toString(),
+  }));
+  const holdersByInsCode: Record<string, SymbolHolderOption[]> = Object.fromEntries(
+    Object.entries(capitalSnap.holdersByInsCode).map(([code, list]) => [
+      code,
+      list.map((h) => ({ sourceId: h.sourceId, name: h.name, isUnallocated: h.isUnallocated, quantity: h.quantity.toString() })),
+    ]),
+  );
+  const activeAccountSources = capitalSnap.sources.filter((s) => s.cashRial !== 0n || s.holdings.length > 0);
 
   return (
     <>
@@ -71,8 +100,15 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
         {canWrite && hasOpening && (
           <div className="flex flex-wrap gap-2">
             <TradeScreenshotDialog accountId={id} />
-            <CashDialog accountId={id} today={today} />
-            <TradeDialog accountId={id} today={today} />
+            <TransferDialog
+              accountId={id}
+              today={today}
+              otherAccounts={otherAccounts}
+              sources={sourceOptions}
+              holdersByInsCode={holdersByInsCode}
+            />
+            <CashDialog accountId={id} today={today} sources={sourceOptions} />
+            <TradeDialog accountId={id} today={today} sources={sourceOptions} holdersByInsCode={holdersByInsCode} />
           </div>
         )}
       </div>
@@ -150,6 +186,35 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
               </CardContent>
             </Card>
           )}
+          {activeAccountSources.some((s) => !s.isUnallocated) && (
+            <Card>
+              <CardHeader>
+                <CardTitle>تفکیک منابع سرمایه در این حساب</CardTitle>
+                <CardDescription>مانده نقد و سهم هر منبع داخل این کارگزاری. برای جزئیات بازده روی نام هر منبع کلیک کنید.</CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {activeAccountSources.map((src) => (
+                  <div key={src.sourceId} className="rounded-lg border p-3 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <Link href={`/sources/${encodeURIComponent(src.sourceId)}`} className="font-medium underline-offset-4 hover:underline">
+                        {src.name}
+                      </Link>
+                      <span className="tabular-nums text-xs text-muted-foreground">نقد: {formatToman(src.cashRial)}</span>
+                    </div>
+                    {src.holdings.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {src.holdings.map((h) => (
+                          <Badge key={h.insCode} variant="secondary" className="text-xs tabular-nums">
+                            {h.symbol}: {formatNumberFa(h.quantity)}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
         </>
       )}
 
@@ -157,7 +222,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
         <Card>
           <CardHeader>
             <CardTitle>دفتر کل</CardTitle>
-            <CardDescription>هیچ ردیفی پاک یا ویرایش نمی‌شود؛ برای اصلاح، رویداد را برگردانید و درستش را ثبت کنید.</CardDescription>
+            <CardDescription>هیچ ردیفی پاک یا ویرایش نمی‌شود؛ برای اصلاح، رویداد را برگردانید و درستش را ثبت کنید. با آیکون برچسب می‌توانید منبع سرمایه هر ردیف را تعیین یا تغییر دهید.</CardDescription>
           </CardHeader>
           <CardContent>
             <Table>
@@ -177,11 +242,29 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                 {entries.toReversed().map((entry) => {
                   const isReversed = reversed.has(entry.id);
                   const symbol = entry.insCode ? (symbols.get(entry.insCode) ?? entry.insCode) : "";
+                  const entryAllocs = capitalSnap.allocationsByEntry[entry.id] ?? [];
+                  const isPosEntry =
+                    entry.kind === "opening_position" ||
+                    entry.kind === "buy" ||
+                    entry.kind === "sell" ||
+                    entry.kind === "bonus_issue" ||
+                    ((entry.kind === "transfer_out" || entry.kind === "transfer_in") && Boolean(entry.insCode));
+                  const allocTotal = isPosEntry ? entry.quantity?.toString() ?? "" : entry.amountRial?.toString() ?? "";
                   return (
                     <TableRow key={entry.id} className={isReversed ? "text-muted-foreground line-through" : undefined}>
                       <TableCell className="tabular-nums">{formatJalali(entry.occurredOn)}</TableCell>
                       <TableCell>
                         {kindLabels[entry.kind]}
+                        {entryAllocs.map((alloc) => (
+                          <Badge key={alloc.sourceId} variant="secondary" className="ms-1">
+                            {alloc.name}
+                            {entryAllocs.length > 1 && (
+                              <span className="ms-1 tabular-nums">
+                                ({alloc.quantity !== null ? formatNumberFa(alloc.quantity) : alloc.amountRial !== null ? formatToman(alloc.amountRial) : ""})
+                              </span>
+                            )}
+                          </Badge>
+                        ))}
                         {entry.strategyTags.map((tag) => (
                           <Badge key={tag} variant="outline" className="ms-1">
                             {tag}
@@ -199,9 +282,26 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                       </TableCell>
                       <TableCell className="max-w-56 text-xs text-muted-foreground">{entry.note ?? ""}</TableCell>
                       <TableCell className="text-end">
-                        {canWrite && entry.kind !== "reversal" && !isReversed && (
-                          <ReverseEntryButton entryId={entry.id} description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`} />
-                        )}
+                        <div className="flex items-center justify-end gap-1">
+                          {canWrite && entry.kind !== "reversal" && !isReversed && allocTotal && (
+                            <AllocateEntryButton
+                              entryId={entry.id}
+                              accountId={id}
+                              mode={isPosEntry ? "quantity" : "amount"}
+                              totalValue={allocTotal}
+                              description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`}
+                              sources={sourceOptions}
+                              initialSlices={entryAllocs.map((a) => ({
+                                sourceId: a.sourceId,
+                                quantity: a.quantity?.toString() ?? null,
+                                amountRial: a.amountRial?.toString() ?? null,
+                              }))}
+                            />
+                          )}
+                          {canWrite && entry.kind !== "reversal" && !isReversed && (
+                            <ReverseEntryButton entryId={entry.id} description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`} />
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   );

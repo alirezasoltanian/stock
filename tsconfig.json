@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -19,7 +23,9 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": [
+        "./src/*"
+      ]
     }
   },
   "include": [
@@ -28,7 +34,17 @@
     "**/*.tsx",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
-    "**/*.mts"
+    "**/*.mts",
+    ".data/next-verify-proof1/types/**/*.ts",
+    ".data/next-verify-proof1/dev/types/**/*.ts",
+    ".data/next-verify-proof2/types/**/*.ts",
+    ".data/next-verify-proof2/dev/types/**/*.ts",
+    ".data/next-verify-proof3/types/**/*.ts",
+    ".data/next-verify-proof3/dev/types/**/*.ts",
+    ".data/next-verify-capital/types/**/*.ts",
+    ".data/next-verify-capital/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules"
+  ]
 }

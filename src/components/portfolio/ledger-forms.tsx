@@ -9,6 +9,12 @@ import {
   recordTradeAction,
   reverseEntryAction,
 } from "@/app/(app)/portfolio-actions";
+import {
+  AllocationSplitEditor,
+  type AccountSourceOption,
+  type AllocationDraftRow,
+  type SymbolHolderOption,
+} from "@/components/capital/account-capital-dialogs";
 import { OptionSelect } from "@/components/option-select";
 import { Button } from "@/components/ui/button";
 import {
@@ -117,7 +123,17 @@ export function OpeningBalanceForm({ accountId, today }: { accountId: string; to
   );
 }
 
-export function TradeDialog({ accountId, today }: { accountId: string; today: string }) {
+export function TradeDialog({
+  accountId,
+  today,
+  sources = [],
+  holdersByInsCode = {},
+}: {
+  accountId: string;
+  today: string;
+  sources?: AccountSourceOption[];
+  holdersByInsCode?: Record<string, SymbolHolderOption[]>;
+}) {
   const [open, setOpen] = useState(false);
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [instrument, setInstrument] = useState<PickedInstrument | null>(null);
@@ -127,14 +143,18 @@ export function TradeDialog({ accountId, today }: { accountId: string; today: st
   const [fee, setFee] = useState("");
   const [tags, setTags] = useState("");
   const [note, setNote] = useState("");
+  const [localSources, setLocalSources] = useState(sources);
+  const [allocations, setAllocations] = useState<AllocationDraftRow[]>([]);
   const { pending, execute } = useAction();
+
+  const pickedHolders = side === "sell" && instrument ? (holdersByInsCode[instrument.insCode] ?? []) : undefined;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger render={<Button />}>
         <PlusIcon /> معامله
       </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>ثبت معامله</DialogTitle>
           <DialogDescription>معامله‌ای که در کارگزاری انجام داده‌اید.</DialogDescription>
@@ -159,6 +179,20 @@ export function TradeDialog({ accountId, today }: { accountId: string; today: st
               <Input id="trade-price" value={price} onChange={(event) => setPrice(event.target.value)} {...numberInput} />
             </Field>
           </div>
+          <AllocationSplitEditor
+            mode="quantity"
+            totalValue={quantity}
+            sources={localSources}
+            symbolHolders={pickedHolders}
+            rows={allocations}
+            onChange={setAllocations}
+            onSourceCreated={(created) => setLocalSources((all) => [...all, created])}
+            hint={
+              side === "sell"
+                ? "اگر این سهم بین چند منبع سرمایه تقسیم شده، مشخص کنید فروش از کدام منبع (یا به چه تعدادی از هرکدام) باشد."
+                : "می‌توانید کل خرید یا بخشی از آن را از یک یا چند منبع (مثلاً اجاره مغازه و حقوق) تأمین کنید."
+            }
+          />
           <Field>
             <FieldLabel htmlFor="trade-fee">کارمزد (ریال)</FieldLabel>
             <Input id="trade-fee" value={fee} onChange={(event) => setFee(event.target.value)} placeholder="خالی بگذارید تا از جدول کارمزد حساب شود" {...numberInput} />
@@ -188,6 +222,9 @@ export function TradeDialog({ accountId, today }: { accountId: string; today: st
                     priceRial: price,
                     feeRial: fee,
                     strategyTags: tags.split(/[،,]/).map((tag) => tag.trim()).filter(Boolean),
+                    allocations: allocations
+                      .filter((r) => r.capitalSourceId && r.value.trim())
+                      .map((r) => ({ capitalSourceId: r.capitalSourceId, quantity: r.value })),
                     note: note || undefined,
                   }),
                 {
@@ -196,6 +233,7 @@ export function TradeDialog({ accountId, today }: { accountId: string; today: st
                     setQuantity("");
                     setPrice("");
                     setFee("");
+                    setAllocations([]);
                     setNote("");
                     setOpen(false);
                   },
@@ -217,19 +255,30 @@ const cashKinds = [
   { value: "dividend", label: "سود نقدی" },
 ] as const;
 
-export function CashDialog({ accountId, today }: { accountId: string; today: string }) {
+export function CashDialog({
+  accountId,
+  today,
+  sources = [],
+}: {
+  accountId: string;
+  today: string;
+  sources?: AccountSourceOption[];
+}) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<(typeof cashKinds)[number]["value"]>("deposit");
   const [date, setDate] = useState(today);
   const [amount, setAmount] = useState("");
+  const [dividendInstrument, setDividendInstrument] = useState<PickedInstrument | null>(null);
   const [tags, setTags] = useState("");
   const [note, setNote] = useState("");
+  const [localSources, setLocalSources] = useState(sources);
+  const [allocations, setAllocations] = useState<AllocationDraftRow[]>([]);
   const { pending, execute } = useAction();
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger render={<Button variant="outline" />}>نقد</DialogTrigger>
-      <DialogContent>
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>ثبت جابه‌جایی نقد</DialogTitle>
         </DialogHeader>
@@ -245,14 +294,33 @@ export function CashDialog({ accountId, today }: { accountId: string; today: str
               <Input id="cash-amount" value={amount} onChange={(event) => setAmount(event.target.value)} {...numberInput} />
             </Field>
           </div>
+          {kind === "dividend" && (
+            <Field>
+              <FieldLabel>نماد سود نقدی (اختیاری — برای تقسیم خودکار بین منابع)</FieldLabel>
+              <InstrumentPicker value={dividendInstrument} onChange={setDividendInstrument} />
+              <FieldDescription>اگر نماد را انتخاب کنید و تخصیص دستی نگذارید، سود نقدی خودکار به نسبت سهام هر منبع تقسیم می‌شود.</FieldDescription>
+            </Field>
+          )}
+          <AllocationSplitEditor
+            mode="amount"
+            totalValue={amount}
+            sources={localSources}
+            rows={allocations}
+            onChange={setAllocations}
+            onSourceCreated={(created) => setLocalSources((all) => [...all, created])}
+            hint={
+              kind === "withdrawal"
+                ? "مشخص کنید این برداشت از نقد کدام منبع سرمایه است (ماندهٔ نقد هر منبع کنار نامش دیده می‌شود)."
+                : "می‌توانید این واریز را به یک یا چند منبع ماندگار (مثلاً اجاره مغازه یا حقوق) وصل کنید."
+            }
+          />
           <Field>
-            <FieldLabel htmlFor="cash-tags">تگ استراتژی / منبع</FieldLabel>
-            <Input id="cash-tags" value={tags} onChange={(event) => setTags(event.target.value)} placeholder="مثلاً رهن-مغازه، پس‌انداز" />
-            <FieldDescription>با یک تگ مشترک روی واریز و معاملاتش، وضعیت آن پول جداگانه قابل گزارش‌گیری است.</FieldDescription>
+            <FieldLabel htmlFor="cash-tags">تگ استراتژی (اختیاری)</FieldLabel>
+            <Input id="cash-tags" value={tags} onChange={(event) => setTags(event.target.value)} placeholder="مثلاً بلندمدت" />
           </Field>
           <Field>
             <FieldLabel htmlFor="cash-note">یادداشت</FieldLabel>
-            <Input id="cash-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="مثلاً پول رهن مغازه" />
+            <Input id="cash-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="مثلاً پول اجاره مغازه" />
           </Field>
         </FieldGroup>
         <DialogFooter>
@@ -266,17 +334,23 @@ export function CashDialog({ accountId, today }: { accountId: string; today: str
                     kind,
                     date,
                     amountRial: amount,
+                    insCode: kind === "dividend" ? dividendInstrument?.insCode : undefined,
                     strategyTags: tags
                       .split(/[،,]/)
                       .map((tag) => tag.trim())
                       .filter(Boolean),
+                    allocations: allocations
+                      .filter((r) => r.capitalSourceId && r.value.trim())
+                      .map((r) => ({ capitalSourceId: r.capitalSourceId, amountRial: r.value })),
                     note: note || undefined,
                   }),
                 {
                   success: "ثبت شد.",
                   onDone: () => {
                     setAmount("");
+                    setDividendInstrument(null);
                     setTags("");
+                    setAllocations([]);
                     setNote("");
                     setOpen(false);
                   },

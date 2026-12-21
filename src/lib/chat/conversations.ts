@@ -1,7 +1,8 @@
 import type { UIMessage } from "ai";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 
-import { chatMessage, conversation } from "@/db/schema";
+import { messageSources } from "@/lib/channels/citations";
+import { channelCitation, channelItem, chatMessage, conversation } from "@/db/schema";
 import type { WorkspaceCtx } from "@/lib/portfolio/service";
 
 type Channel = "web" | "bale";
@@ -9,7 +10,7 @@ type MemberCtx = WorkspaceCtx & { userId: string };
 
 const TITLE_WORDS = 8;
 
-function titleFrom(message: UIMessage) {
+export function provisionalTitleFrom(message: UIMessage) {
   const text = message.parts
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join(" ")
@@ -20,12 +21,38 @@ function titleFrom(message: UIMessage) {
   return words.length > TITLE_WORDS ? `${words.slice(0, TITLE_WORDS).join(" ")}…` : text;
 }
 
-export async function createConversation(ctx: MemberCtx, channel: Channel) {
+export async function createConversation(
+  ctx: MemberCtx,
+  channel: Channel,
+  options?: { id?: string; title?: string | null },
+) {
   const [row] = await ctx.db
     .insert(conversation)
-    .values({ organizationId: ctx.organizationId, userId: ctx.userId, originChannel: channel })
+    .values({
+      ...(options?.id ? { id: options.id } : {}),
+      organizationId: ctx.organizationId,
+      userId: ctx.userId,
+      originChannel: channel,
+      ...(options?.title !== undefined ? { title: options.title } : {}),
+    })
     .returning();
   return row;
+}
+
+export async function findConversationAccess(ctx: MemberCtx, id: string): Promise<"owned" | "missing" | "forbidden"> {
+  const [row] = await ctx.db
+    .select({ organizationId: conversation.organizationId, userId: conversation.userId })
+    .from(conversation)
+    .where(eq(conversation.id, id));
+  if (!row) return "missing";
+  return row.organizationId === ctx.organizationId && row.userId === ctx.userId ? "owned" : "forbidden";
+}
+
+export async function updateConversationTitle(ctx: MemberCtx, id: string, title: string) {
+  await ctx.db
+    .update(conversation)
+    .set({ title })
+    .where(and(eq(conversation.id, id), eq(conversation.organizationId, ctx.organizationId), eq(conversation.userId, ctx.userId)));
 }
 
 export async function getConversation(ctx: MemberCtx, id: string) {
@@ -81,7 +108,7 @@ export async function saveMessages(
       ));
     }
     for (const [index, message] of messages.entries()) {
-      await tx
+      const saved = await tx
         .insert(chatMessage)
         .values({
           id: message.id,
@@ -97,12 +124,21 @@ export async function saveMessages(
           target: chatMessage.id,
           set: { parts: sql`excluded.parts`, metadata: sql`excluded.metadata` },
           setWhere: eq(chatMessage.conversationId, conversationId),
-        });
+        }).returning({ id: chatMessage.id });
+      if (saved.length && message.role === "assistant") {
+        const ids = [...messageSources(message).cited];
+        await tx.delete(channelCitation).where(eq(channelCitation.messageId, message.id));
+        if (ids.length) {
+          const rows = await tx.select({ itemId: channelItem.id }).from(channelItem)
+            .where(and(eq(channelItem.organizationId, ctx.organizationId), inArray(channelItem.id, ids)));
+          if (rows.length) await tx.insert(channelCitation).values(rows.map(row => ({ ...row, messageId: message.id })));
+        }
+      }
     }
     const firstUser = messages.find((message) => message.role === "user");
     await tx
       .update(conversation)
-      .set({ updatedAt: new Date(), ...(current.title === null && firstUser ? { title: titleFrom(firstUser) } : {}) })
+      .set({ updatedAt: new Date(), ...(current.title === null && firstUser ? { title: provisionalTitleFrom(firstUser) } : {}) })
       .where(eq(conversation.id, conversationId));
   });
 }

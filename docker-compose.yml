@@ -1,7 +1,7 @@
 # Runs next to the existing Postgres, MinIO, LLM gateway and Nginx Proxy Manager on the same server.
-# Nginx Proxy Manager reaches the web container over the shared proxy network.
+# Nginx Proxy Manager reaches the stock-web container over shared_network (stock-web:3000) or host port 3040.
 services:
-  web:
+  stock-web:
     build:
       context: .
       target: web
@@ -9,13 +9,16 @@ services:
         NODE_IMAGE: ${NODE_IMAGE:-node:24-slim}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
     image: stock-web:latest
+    container_name: stock-web
     env_file: .env.production
     restart: unless-stopped
+    ports:
+      - "${HOST_PORT:-3040}:3000"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [default, proxy]
 
-  worker:
+  stock-worker:
     build:
       context: .
       target: worker
@@ -23,6 +26,7 @@ services:
         NODE_IMAGE: ${NODE_IMAGE:-node:24-slim}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
     image: stock-worker:latest
+    container_name: stock-worker
     env_file: .env.production
     restart: unless-stopped
     extra_hosts:
@@ -30,5 +34,5 @@ services:
 
 networks:
   proxy:
-    name: ${PROXY_NETWORK:-npm_default}
+    name: ${PROXY_NETWORK:-shared_network}
     external: true
