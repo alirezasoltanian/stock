@@ -49,3 +49,56 @@ export const askUserResult = z.object({
 });
 
 export type AskUserResult = z.infer<typeof askUserResult>;
+
+export function extractAskUserResult(
+  questions: AskUserInput["questions"],
+  formData: FormData,
+): AskUserResult {
+  const answers: AskUserResult["answers"] = {};
+  const summary: AskUserResult["summary"] = [];
+
+  for (const question of questions) {
+    const rawValues = formData
+      .getAll(question.id)
+      .map((value) => (typeof value === "string" ? value.trim() : ""))
+      .filter(Boolean);
+
+    if (rawValues.length === 0) {
+      answers[question.id] = { skipped: true };
+      summary.push({ id: question.id, question: question.title, answer: "رد شده" });
+      continue;
+    }
+
+    if (question.type === "text") {
+      const text = rawValues.join("، ");
+      answers[question.id] = { text };
+      summary.push({ id: question.id, question: question.title, answer: text });
+      continue;
+    }
+
+    const optionMap = new Map((question.options ?? []).map((option) => [option.id, option.label]));
+    const choices: string[] = [];
+    const customTexts: string[] = [];
+
+    for (const value of rawValues) {
+      if (optionMap.has(value)) choices.push(value);
+      else customTexts.push(value);
+    }
+
+    const other = customTexts.length > 0 ? customTexts.join("، ") : undefined;
+    answers[question.id] = {
+      ...(choices.length > 0 ? { choices } : {}),
+      ...(other ? { other } : {}),
+    };
+
+    const labels = choices.map((id) => optionMap.get(id)).filter((label): label is string => Boolean(label));
+    if (other) labels.push(other);
+    summary.push({
+      id: question.id,
+      question: question.title,
+      answer: labels.length > 0 ? labels.join("، ") : "رد شده",
+    });
+  }
+
+  return { answers, summary };
+}

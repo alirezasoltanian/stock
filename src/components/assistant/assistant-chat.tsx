@@ -27,11 +27,27 @@ import { ChatImageGallery, ImageLightbox, ImageLightboxTrigger, type ChatImageAt
 import { VoiceInput } from "@/components/assistant/voice-input";
 import { useAppActions } from "@/components/assistant/app-actions";
 import { Button } from "@/components/ui/button";
-import { describeAnswer, Questionnaire, type QuestionnaireAnswers } from "@/components/ui/questionnaire";
+import {
+  Questionnaire,
+  QuestionnaireActions,
+  QuestionnaireChoice,
+  QuestionnaireChoiceDescription,
+  QuestionnaireChoices,
+  QuestionnaireDescription,
+  QuestionnaireError,
+  QuestionnaireInput,
+  QuestionnaireItem,
+  QuestionnaireNext,
+  QuestionnairePrevious,
+  QuestionnaireProgress,
+  QuestionnaireSkip,
+  QuestionnaireSubmit,
+  QuestionnaireTitle,
+} from "@/components/ui/questionnaire";
 import { Spinner } from "@/components/ui/spinner";
 import { createTokenInputController, type TokenInputValue } from "@/components/ui/token-input";
 import { appActionName, appActionResult, type AppActionResult, type RunAppAction } from "@/lib/agent/app-actions";
-import { askUserInput, askUserName, askUserResult, type AskUserResult } from "@/lib/agent/ask-user";
+import { askUserInput, askUserName, askUserResult, extractAskUserResult, type AskUserResult } from "@/lib/agent/ask-user";
 import { extractDirectivesFromValue, type ChatDirectives } from "@/lib/chat/directives";
 import {
   EXCEL_MIME_TYPE,
@@ -217,14 +233,24 @@ function AskUserCard({
 
   if (part.state === "output-available") {
     const parsedOutput = askUserResult.safeParse(part.output);
+    const summary = parsedOutput.success ? parsedOutput.data.summary : [];
+    const dismissed = parsedOutput.success ? Boolean(parsedOutput.data.dismissed) : false;
     return (
-      <Questionnaire
-        submitted
-        dismissed={parsedOutput.success ? parsedOutput.data.dismissed : false}
-        title={title}
-        questions={questions}
-        value={parsedOutput.success ? parsedOutput.data.answers : {}}
-      />
+      <div className="w-full max-w-lg rounded-xl border border-border bg-card px-3.5 py-2.5 text-sm shadow-xs">
+        <p className="text-xs font-medium text-muted-foreground">
+          {dismissed ? "پرسش رد شد" : (title ?? "پاسخ‌های ثبت‌شده")}
+        </p>
+        {summary.length > 0 && !dismissed && (
+          <dl className="mt-2 grid gap-1.5">
+            {summary.map((row) => (
+              <div key={row.id} className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border/60 pt-1.5 first:border-t-0 first:pt-0">
+                <dt className="text-xs text-muted-foreground">{row.question}</dt>
+                <dd className="text-xs font-medium text-foreground">{row.answer}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
     );
   }
 
@@ -239,29 +265,88 @@ function AskUserCard({
     );
   }
 
-  const handleSubmit = (answers: QuestionnaireAnswers) => {
-    const summary = questions.map((q) => ({
-      id: q.id,
-      question: q.title,
-      answer: describeAnswer(q, answers[q.id]) ?? "رد شده",
-    }));
-    onSubmitAnswer(part.toolCallId, { answers, summary });
-  };
+  const items = questions.map((question) => ({
+    name: question.id,
+    required: question.required ?? false,
+    disabled,
+    choices: question.type === "text" ? undefined : (question.options ?? []).map((option) => ({ value: option.id })),
+  }));
 
-  const handleDismiss = () => {
-    const answers: QuestionnaireAnswers = Object.fromEntries(questions.map((q) => [q.id, { skipped: true }]));
+  const handleDismissAll = () => {
+    const answers: AskUserResult["answers"] = Object.fromEntries(questions.map((q) => [q.id, { skipped: true }]));
     const summary = questions.map((q) => ({ id: q.id, question: q.title, answer: "رد شده" }));
     onSubmitAnswer(part.toolCallId, { dismissed: true, answers, summary });
   };
 
   return (
-    <Questionnaire
-      title={title}
-      questions={questions}
-      disabled={disabled}
-      onSubmit={handleSubmit}
-      onDismiss={handleDismiss}
-    />
+    <div className="w-full max-w-lg rounded-xl border border-border bg-card p-3.5 text-card-foreground shadow-xs">
+      <Questionnaire
+        items={items}
+        shortcuts="numbers"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (disabled) return;
+          const result = extractAskUserResult(questions, new FormData(event.currentTarget));
+          onSubmitAnswer(part.toolCallId, result);
+        }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {title ? <span className="truncate text-xs font-medium text-muted-foreground">{title}</span> : null}
+            {questions.length > 1 ? <QuestionnaireProgress /> : null}
+          </div>
+          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={disabled} onClick={handleDismissAll}>
+            رد همه
+          </Button>
+        </div>
+
+        {questions.map((question) => (
+          <QuestionnaireItem
+            key={question.id}
+            name={question.id}
+            multiple={question.type === "multi"}
+            required={question.required ?? false}
+            disabled={disabled}
+          >
+            <QuestionnaireTitle className="flex flex-wrap items-center gap-2">
+              <span>{question.title}</span>
+              {question.type === "multi" && (
+                <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">چندانتخابی</span>
+              )}
+            </QuestionnaireTitle>
+            {question.description ? <QuestionnaireDescription>{question.description}</QuestionnaireDescription> : null}
+
+            {question.type !== "text" && (question.options?.length ?? 0) > 0 && (
+              <QuestionnaireChoices>
+                {(question.options ?? []).map((option) => (
+                  <QuestionnaireChoice key={option.id} value={option.id}>
+                    <span>{option.label}</span>
+                    {option.description ? (
+                      <QuestionnaireChoiceDescription>{option.description}</QuestionnaireChoiceDescription>
+                    ) : null}
+                  </QuestionnaireChoice>
+                ))}
+              </QuestionnaireChoices>
+            )}
+
+            {(question.type === "text" || question.allowOther) && (
+              <QuestionnaireInput
+                placeholder={question.placeholder ?? (question.type === "text" ? "پاسخ خود را بنویسید…" : "یا مورد دلخواه را بنویسید…")}
+              />
+            )}
+
+            <QuestionnaireError />
+          </QuestionnaireItem>
+        ))}
+
+        <QuestionnaireActions>
+          <QuestionnairePrevious disabled={disabled} />
+          <QuestionnaireSkip disabled={disabled} />
+          <QuestionnaireNext disabled={disabled} />
+          <QuestionnaireSubmit disabled={disabled} />
+        </QuestionnaireActions>
+      </Questionnaire>
+    </div>
   );
 }
 
