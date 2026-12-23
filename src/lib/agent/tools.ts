@@ -27,6 +27,7 @@ import { getFundPoolOverview, listFundPools } from "@/lib/capital/fund-service";
 import { capitalSourcesOverview } from "@/lib/capital/overview";
 import { findCapitalSourceByName, listCapitalSources } from "@/lib/capital/service";
 import { channelsDashboard, getContextCursor, listActiveChannelItems, listInboxChannels } from "@/lib/channels/service";
+import { cashMovePayload, tradeImportPayload } from "@/lib/import/payload";
 import { fetchCodalLetters } from "@/lib/market/codal";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
@@ -133,18 +134,25 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
 
     import_portfolio_file: tool({
       description:
-        "Reads an attached Mofid Excel portfolio export or a broker screenshot (either a portfolio holdings page for opening balance, or an executed trades/orders screenshot for daily trades) and creates a PROPOSAL for one account. Nothing is recorded until the member approves it on the proposal page.",
+        "Reads an attached Mofid Excel portfolio export or a broker screenshot (either a portfolio holdings page for opening balance, or an executed trades/orders screenshot for daily trades) and creates a PROPOSAL for one account. When importing trades, if sourceName is omitted and strictly one capital source holds the available cash/shares in that account, it is automatically allocated. Nothing is recorded until the member approves it on the proposal page.",
       inputSchema: z.object({
         accountId: z.string().describe("Account id from list_accounts"),
         fileKey: z.string().describe("The storage key shown in the attachment note of the member's message"),
+        sourceName: z
+          .string()
+          .trim()
+          .min(1)
+          .max(80)
+          .optional()
+          .describe("Optional persistent capital source name for all extracted trades, e.g. «رهن مغازه» or «حقوق». Omit to auto-infer when unambiguous."),
         strategyTags: z
           .array(z.string().trim().min(1).max(40))
           .max(10)
           .optional()
-          .describe("Optional strategy tags to apply to extracted trades, e.g. ['رهن-مغازه']"),
+          .describe("Optional strategy tags to apply to extracted trades"),
         note: z.string().trim().max(1000).optional().describe("Optional note to attach to extracted trades"),
       }),
-      execute: async ({ accountId, fileKey, strategyTags, note }) => {
+      execute: async ({ accountId, fileKey, sourceName, strategyTags, note }) => {
         if (!fileKey.startsWith(`${ctx.organizationId}/`)) return { error: "این فایل متعلق به این فضای کاری نیست." };
         if (!(await listAccounts(ctx)).some((account) => account.id === accountId)) return { error: "این حساب پیدا نشد." };
         const bytes = await fileStorage().read(fileKey);
@@ -177,12 +185,16 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
           if (extracted.pageKind === "trades" || extracted.pageKind === "orders") {
             const parsed = screenshotToTrades(extracted, today);
             if (parsed.trades.length === 0) return { error: parsed.warnings[0] ?? "از این تصویر معامله‌ای خوانده نشد." };
+            const explicitSource = sourceName ? await findCapitalSourceByName(ctx, sourceName) : null;
             created = await createTradeImportProposal(ctx, sources, {
               accountId,
               source: "screenshot",
               trades: parsed.trades.map((trade) => ({
                 ...trade,
                 strategyTags: strategyTags ?? [],
+                allocations: sourceName
+                  ? [{ capitalSourceId: explicitSource?.id ?? null, sourceName: explicitSource?.name ?? sourceName, quantity: trade.quantity }]
+                  : [],
                 note: note ?? "",
               })),
               warnings: parsed.warnings,
@@ -202,7 +214,19 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
             });
           }
         }
-        return { proposalId: created.id, title: created.title, link: `/proposals/${created.id}`, note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود." };
+        const parsedTrade = created.kind === "trade_import" ? tradeImportPayload.safeParse(created.payload) : null;
+        const allocatedSources = parsedTrade?.success
+          ? [...new Set(parsedTrade.data.trades.flatMap((t) => t.allocations.map((a) => a.sourceName).filter(Boolean)))]
+          : [];
+        const warnings = parsedTrade?.success ? parsedTrade.data.warnings : [];
+        return {
+          proposalId: created.id,
+          title: created.title,
+          link: `/proposals/${created.id}`,
+          allocatedSources,
+          warnings,
+          note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+        };
       },
     }),
 
@@ -292,10 +316,17 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
             }
           }
         }
+        const parsedTrade = tradeImportPayload.safeParse(created.payload);
+        const allocatedSources = parsedTrade.success
+          ? [...new Set(parsedTrade.data.trades.flatMap((t) => t.allocations.map((a) => a.sourceName).filter(Boolean)))]
+          : [];
+        const warnings = parsedTrade.success ? parsedTrade.data.warnings : [];
         return {
           proposalId: created.id,
           title: created.title,
           link: `/proposals/${created.id}`,
+          allocatedSources,
+          warnings,
           ruleAlerts,
           note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
         };
@@ -355,10 +386,17 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
           source: "agent",
           moves: mappedMoves,
         });
+        const parsedCash = cashMovePayload.safeParse(created.payload);
+        const allocatedSources = parsedCash.success
+          ? [...new Set(parsedCash.data.moves.flatMap((m) => m.allocations.map((a) => a.sourceName).filter(Boolean)))]
+          : [];
+        const warnings = parsedCash.success ? parsedCash.data.warnings : [];
         return {
           proposalId: created.id,
           title: created.title,
           link: `/proposals/${created.id}`,
+          allocatedSources,
+          warnings,
           note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
         };
       },

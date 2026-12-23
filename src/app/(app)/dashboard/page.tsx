@@ -5,6 +5,7 @@ import { AlertTriangleIcon, BriefcaseBusinessIcon, GiftIcon } from "lucide-react
 import { NewAccountDialog } from "@/components/portfolio/account-dialogs";
 import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { PerformanceChart } from "@/components/portfolio/performance-chart";
+import { comparisonSeries } from "@/lib/portfolio/comparison";
 import { ScopeSelect } from "@/components/portfolio/scope-select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -72,14 +73,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const entitlementValue = entitlements.reduce((sum, item) => sum + (item.estimateRial ?? 0n), 0n);
 
   const { totals, series } = overview;
-  const last = series.at(-1);
+  const chartData = comparisonSeries(series);
+  const last = chartData.at(-1);
   const unrealizedRatio = totals.costRial > 0n ? Number(totals.unrealizedPnlRial) / Number(totals.costRial) : null;
-  const chartData = series.map((day) => ({
-    label: formatJalali(day.date).slice(5),
-    portfolio: day.portfolioReturn,
-    index: day.indexReturn,
-    usdt: day.usdtReturn,
-  }));
 
   return (
     <>
@@ -159,18 +155,21 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       <Card>
         <CardHeader>
           <CardTitle>بازده در برابر شاخص و تتر</CardTitle>
-          <CardDescription>بازده زمانی (واریز و برداشت سود حساب نمی‌شود). نرخ تتر از اولین روز ثبت در اپ جمع می‌شود.</CardDescription>
+          <CardDescription>
+            بازده زمانی{last && ` از ${formatJalali(chartData[0].date)} تا ${formatJalali(last.date)}`} با حذف اثر واریز و برداشت.
+            خط‌های قطع‌شده نشان‌دهندهٔ نبود داده‌اند.
+          </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-6">
           <div className="flex flex-wrap gap-8">
-            <ReturnStat label="پورتفولیو" value={last?.portfolioReturn ?? null} />
-            <ReturnStat label="شاخص کل" value={last?.indexReturn ?? null} />
-            <ReturnStat label="تتر" value={last?.usdtReturn ?? null} />
+            <ReturnStat label="پورتفولیو" value={last?.portfolio ?? null} />
+            <ReturnStat label="شاخص کل" value={last?.index ?? null} />
+            <ReturnStat label="تتر" value={last?.usdt ?? null} />
           </div>
           {chartData.length > 1 ? (
             <PerformanceChart data={chartData} />
           ) : (
-            <p className="text-sm text-muted-foreground">نمودار از روز معاملاتی بعد پر می‌شود.</p>
+            <p className="text-sm text-muted-foreground">برای نمایش نمودار هنوز دادهٔ کافی از تاریخ شروع مشترک نداریم.</p>
           )}
         </CardContent>
       </Card>

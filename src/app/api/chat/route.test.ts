@@ -33,6 +33,9 @@ vi.mock("@/lib/skills/service", () => ({ buildSkillIndexPrompt: async () => "" }
 vi.mock("@/lib/connectors/service", () => ({
   loadWorkspaceMcpTools: async () => ({ tools: {}, close: vi.fn<() => Promise<void>>() }),
 }));
+vi.mock("@/lib/ai/providers", () => ({
+  resolveActiveAiConfig: async () => null,
+}));
 vi.mock("@/lib/agent/agent", async () => {
   const { ToolLoopAgent } = await import("ai");
   const { MockLanguageModelV4 } = await import("ai/test");

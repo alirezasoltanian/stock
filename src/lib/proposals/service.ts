@@ -2,6 +2,7 @@ import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
 
 import { entitlement, proposal } from "@/db/schema";
 import type { Db } from "@/db/types";
+import { inferCashMoveBatchAllocations, inferTradeBatchAllocations } from "@/lib/capital/infer";
 import {
   findCapitalSourceByName,
   getOrCreateCapitalSource,
@@ -222,11 +223,20 @@ export async function createTradeImportProposal(
     });
   }
 
+  const inferred = await inferTradeBatchAllocations(ctx, input.accountId, trades);
   const payload: TradeImportPayload = {
     accountId: input.accountId,
     source: input.source,
-    trades,
-    warnings: input.warnings ?? [],
+    trades: inferred.trades.map((trade) => ({
+      ...trade,
+      allocations: trade.allocations.map((slice) => ({
+        capitalSourceId: slice.capitalSourceId,
+        sourceName: slice.sourceName,
+        quantity: slice.quantity,
+        amountRial: null,
+      })),
+    })),
+    warnings: [...(input.warnings ?? []), ...inferred.warnings],
   };
   const title =
     trades.length === 1
@@ -281,25 +291,26 @@ export async function createCashMoveProposal(
     if (move.amountRial <= 0n) throw new Error("مبلغ جابه‌جایی نقد باید بیشتر از صفر باشد.");
   }
   const now = input.now ?? new Date();
+  const inferred = await inferCashMoveBatchAllocations(ctx, input.accountId, input.moves);
   const payload: CashMovePayload = {
     accountId: input.accountId,
     source: input.source,
-    moves: input.moves.map((move) => ({
+    moves: inferred.moves.map((move) => ({
       kind: move.kind,
       date: move.date,
       amountRial: move.amountRial,
       insCode: move.insCode ?? null,
       strategyTags: move.strategyTags ?? [],
-      allocations: (move.allocations ?? []).map((slice) => ({
-        capitalSourceId: slice.capitalSourceId ?? null,
-        sourceName: slice.sourceName ?? "",
+      allocations: move.allocations.map((slice) => ({
+        capitalSourceId: slice.capitalSourceId,
+        sourceName: slice.sourceName,
         quantity: null,
         amountRial: slice.amountRial,
       })),
       note: move.note ?? "",
       excluded: false,
     })),
-    warnings: input.warnings ?? [],
+    warnings: [...(input.warnings ?? []), ...inferred.warnings],
   };
   const title =
     payload.moves.length === 1

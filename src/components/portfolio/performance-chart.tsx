@@ -1,24 +1,37 @@
 "use client";
 
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts";
 
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
-import { formatPercent } from "@/lib/format";
+import { formatJalali, formatPercent } from "@/lib/format";
+import type { comparisonSeries } from "@/lib/portfolio/comparison";
 
-export type ChartPoint = { label: string; portfolio: number | null; index: number | null; usdt: number | null };
+function dateLabel(time: number) {
+  return formatJalali(new Date(time).toISOString().slice(0, 10));
+}
 
 const config = {
-  portfolio: { label: "پورتفولیو", color: "var(--chart-1)" },
-  index: { label: "شاخص کل", color: "var(--chart-2)" },
-  usdt: { label: "تتر", color: "var(--chart-4)" },
+  portfolio: { label: "پورتفولیو", color: "#3478ed" },
+  index: { label: "شاخص کل", color: "#cf650d" },
+  usdt: { label: "تتر", color: "#099363" },
 } satisfies ChartConfig;
 
-export function PerformanceChart({ data }: { data: ChartPoint[] }) {
+export function PerformanceChart({ data }: { data: ReturnType<typeof comparisonSeries> }) {
   return (
     <ChartContainer config={config} className="aspect-auto h-72 w-full" dir="ltr">
       <LineChart data={data} margin={{ left: 8, right: 8, top: 8 }}>
         <CartesianGrid vertical={false} />
-        <XAxis dataKey="label" tickLine={false} axisLine={false} minTickGap={24} reversed />
+        <XAxis
+          dataKey="time"
+          type="number"
+          domain={["dataMin", "dataMax"]}
+          ticks={data.map((day) => day.time)}
+          tickFormatter={(time: number) => dateLabel(time).slice(5)}
+          tickLine={false}
+          axisLine={false}
+          interval="preserveStartEnd"
+          minTickGap={16}
+        />
         <YAxis
           orientation="right"
           tickLine={false}
@@ -26,10 +39,22 @@ export function PerformanceChart({ data }: { data: ChartPoint[] }) {
           width={64}
           tickFormatter={(value: number) => formatPercent(value)}
         />
-        <ChartTooltip content={<ChartTooltipContent formatter={(value, name) => `${config[name as keyof typeof config]?.label}: ${formatPercent(Number(value))}`} />} />
+        <ReferenceLine y={0} stroke="var(--muted-foreground)" strokeDasharray="5 4" />
+        <ChartTooltip content={<ChartTooltipContent
+          labelFormatter={(_, payload) => dateLabel(payload[0].payload.time)}
+          formatter={(value, name) => `${config[name as keyof typeof config]?.label}: ${formatPercent(Number(value))}`}
+        />} />
         <ChartLegend content={<ChartLegendContent />} />
         {(Object.keys(config) as (keyof typeof config)[]).map((key) => (
-          <Line key={key} dataKey={key} type="monotone" stroke={`var(--color-${key})`} strokeWidth={2} dot={data.length < 3} connectNulls />
+          <Line
+            key={key}
+            dataKey={key}
+            type="linear"
+            stroke={`var(--color-${key})`}
+            strokeWidth={key === "portfolio" ? 3 : 2}
+            dot={data.length <= 14 ? { r: 3 } : false}
+            connectNulls={false}
+          />
         ))}
       </LineChart>
     </ChartContainer>

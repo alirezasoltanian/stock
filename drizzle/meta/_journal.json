@@ -141,6 +141,13 @@
       "when": 1798031821368,
       "tag": "0019_telegram_inbox_platform",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798040729858,
+      "tag": "0020_mcp_server_and_ai_profiles",
+      "breakpoints": true
     }
   ]
 }

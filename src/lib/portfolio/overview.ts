@@ -173,5 +173,7 @@ async function performanceSeries(
     portfolioReturn: day.cumulativeReturn,
     indexReturn: indexReturn(day.date),
     usdtReturn: usdtReturn(day.date),
+    hasIndex: indexBy.has(day.date),
+    hasUsdt: fxBy.has(day.date),
   }));
 }

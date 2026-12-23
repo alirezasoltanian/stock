@@ -13,6 +13,7 @@ import {
   type CapitalProblem,
   type CapitalReallocationEvent,
 } from "./engine";
+import { inferCashSourceFromState, inferPositionHolderFromState } from "./infer";
 
 export type EntryAllocationInput = {
   capitalSourceId: string;
@@ -137,22 +138,35 @@ export async function attachEntryAllocationsInTx(
     }
   }
 
-  // On a sell with no explicit allocations: if unallocated shares cannot cover the sale,
-  // auto-assign when a single named source holds the shares, or reject with a clear prompt when split across multiple sources.
-  if (effectiveSlices.length === 0 && entry.kind === "sell" && entry.insCode && entry.quantity) {
+  // On a buy/withdrawal/sell with no explicit allocations: auto-assign when strictly one named source holds
+  // all available cash (for buy/withdrawal) or shares (for sell); reject ambiguous multi-source sells.
+  if (effectiveSlices.length === 0) {
     const upToDate = priorEntries.filter((item) => item.date <= entry.occurredOn);
     const priorReallocs = reallocations.filter((item) => item.date <= entry.occurredOn);
-    const capState = replayCapital(upToDate, allocations, priorReallocs);
-    const unallocQty = capState.sources.get(UNALLOCATED_SOURCE)?.byAccount.get(accountId)?.positions.get(entry.insCode)?.quantity ?? 0n;
-    if (unallocQty < entry.quantity) {
-      const namedHolders = [...capState.sources.entries()]
-        .filter(([id]) => id !== UNALLOCATED_SOURCE)
-        .map(([id, src]) => ({ id, qty: src.byAccount.get(accountId)?.positions.get(entry.insCode!)?.quantity ?? 0n }))
-        .filter((holder) => holder.qty > 0n);
-      if (namedHolders.length === 1 && unallocQty === 0n && namedHolders[0].qty >= entry.quantity) {
-        effectiveSlices = [{ capitalSourceId: namedHolders[0].id, quantity: entry.quantity }];
-      } else if (namedHolders.length > 0) {
-        throw new Error("این نماد بین چند منبع سرمایه تقسیم شده است؛ لطفاً مشخص کنید فروش از کدام منبع (یا به چه نسبتی) باشد.");
+
+    if (entry.kind === "buy" && entry.quantity && entry.priceRial) {
+      const capState = replayCapital(upToDate, allocations, priorReallocs);
+      const required = entry.quantity * entry.priceRial + entry.feeRial;
+      const inferred = inferCashSourceFromState(capState, accountId, required, { allowFeeTolerance: true });
+      if (inferred.status === "inferred") {
+        effectiveSlices = [{ capitalSourceId: inferred.sourceId, quantity: entry.quantity }];
+      }
+    } else if (entry.kind === "withdrawal" && entry.amountRial) {
+      const capState = replayCapital(upToDate, allocations, priorReallocs);
+      const inferred = inferCashSourceFromState(capState, accountId, entry.amountRial);
+      if (inferred.status === "inferred") {
+        effectiveSlices = [{ capitalSourceId: inferred.sourceId, amountRial: entry.amountRial }];
+      }
+    } else if (entry.kind === "sell" && entry.insCode && entry.quantity) {
+      const capState = replayCapital(upToDate, allocations, priorReallocs);
+      const inferred = inferPositionHolderFromState(capState, accountId, entry.insCode, entry.quantity);
+      if (inferred.status === "inferred") {
+        effectiveSlices = [{ capitalSourceId: inferred.sourceId, quantity: entry.quantity }];
+      } else if (inferred.status === "ambiguous") {
+        const unallocQty = capState.sources.get(UNALLOCATED_SOURCE)?.byAccount.get(accountId)?.positions.get(entry.insCode)?.quantity ?? 0n;
+        if (unallocQty < entry.quantity) {
+          throw new Error("این نماد بین چند منبع سرمایه تقسیم شده است؛ لطفاً مشخص کنید فروش از کدام منبع (یا به چه نسبتی) باشد.");
+        }
       }
     }
   }

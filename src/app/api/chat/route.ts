@@ -5,6 +5,7 @@ import { z } from "zod";
 import { createAssistant, type AssistantMessage } from "@/lib/agent/agent";
 import { appActionName, appActionResult } from "@/lib/agent/app-actions";
 import { navigationCommand } from "@/lib/agent/navigation-command";
+import { resolveActiveAiConfig } from "@/lib/ai/providers";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { fileKeyOf, forModel, storeAttachments } from "@/lib/chat/attachments";
 import {
@@ -208,12 +209,13 @@ export async function POST(request: Request) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         let ready = false;
         try {
-          const [memoryPrompt, skillPrompt, directivesPrompt, mcp] = await Promise.race([
+          const [memoryPrompt, skillPrompt, directivesPrompt, mcp, aiConfig] = await Promise.race([
             Promise.all([
               loadActiveMemoryPrompt(ctx),
               optionalContext(buildSkillIndexPrompt(ctx), ""),
               buildDirectivesPrompt(ctx, directives),
               connectors,
+              optionalContext(resolveActiveAiConfig(ctx), null),
             ]),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new DOMException("Chat setup", "TimeoutError")), 30000);
@@ -230,6 +232,7 @@ export async function POST(request: Request) {
               stored.inline.size > 0 ? "vision" : "agent",
               id,
               request.signal,
+              aiConfig,
             ),
             uiMessages: forModel(transcript, stored.inline),
             originalMessages: transcript as AssistantMessage[],

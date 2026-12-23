@@ -33,6 +33,13 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 import { InstrumentPicker, type PickedInstrument } from "./instrument-picker";
 import { useAction } from "./use-action";
+import { formatToman } from "@/lib/format";
+
+function findSoleNamedCashSource(sources: AccountSourceOption[]) {
+  const positive = sources.filter((s) => BigInt(s.cashRial) > 0n);
+  if (positive.length === 1 && !positive[0].isUnallocated) return positive[0];
+  return null;
+}
 
 const numberInput = { inputMode: "numeric" as const, dir: "ltr" as const, className: "text-left tabular-nums" };
 
@@ -146,6 +153,7 @@ export function TradeDialog({
   const [localSources, setLocalSources] = useState(sources);
   const [allocations, setAllocations] = useState<AllocationDraftRow[]>([]);
   const { pending, execute } = useAction();
+  const soleCashSource = findSoleNamedCashSource(localSources);
 
   const pickedHolders = side === "sell" && instrument ? (holdersByInsCode[instrument.insCode] ?? []) : undefined;
 
@@ -190,7 +198,9 @@ export function TradeDialog({
             hint={
               side === "sell"
                 ? "اگر این سهم بین چند منبع سرمایه تقسیم شده، مشخص کنید فروش از کدام منبع (یا به چه تعدادی از هرکدام) باشد."
-                : "می‌توانید کل خرید یا بخشی از آن را از یک یا چند منبع (مثلاً اجاره مغازه و حقوق) تأمین کنید."
+                : soleCashSource
+                  ? `تنها منبع دارای نقد در این حساب «${soleCashSource.name}» (${formatToman(BigInt(soleCashSource.cashRial))}) است؛ اگر خالی بگذارید خودکار روی همین منبع ثبت می‌شود.`
+                  : "می‌توانید کل خرید یا بخشی از آن را از یک یا چند منبع (مثلاً اجاره مغازه و حقوق) تأمین کنید."
             }
           />
           <Field>
@@ -274,6 +284,7 @@ export function CashDialog({
   const [localSources, setLocalSources] = useState(sources);
   const [allocations, setAllocations] = useState<AllocationDraftRow[]>([]);
   const { pending, execute } = useAction();
+  const soleCashSource = findSoleNamedCashSource(localSources);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -310,7 +321,9 @@ export function CashDialog({
             onSourceCreated={(created) => setLocalSources((all) => [...all, created])}
             hint={
               kind === "withdrawal"
-                ? "مشخص کنید این برداشت از نقد کدام منبع سرمایه است (ماندهٔ نقد هر منبع کنار نامش دیده می‌شود)."
+                ? soleCashSource
+                  ? `تنها منبع دارای نقد در این حساب «${soleCashSource.name}» (${formatToman(BigInt(soleCashSource.cashRial))}) است؛ اگر خالی بگذارید خودکار از همین منبع کم می‌شود.`
+                  : "مشخص کنید این برداشت از نقد کدام منبع سرمایه است (ماندهٔ نقد هر منبع کنار نامش دیده می‌شود)."
                 : "می‌توانید این واریز را به یک یا چند منبع ماندگار (مثلاً اجاره مغازه یا حقوق) وصل کنید."
             }
           />

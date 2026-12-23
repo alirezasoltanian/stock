@@ -5,6 +5,12 @@ import { z } from "zod";
 
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
 import {
+  activateAiProviderProfile,
+  createAiProviderProfile,
+  deleteAiProviderProfile,
+  testAiProviderProfile,
+} from "@/lib/ai/providers";
+import {
   createConnector,
   deleteConnector,
   discoverConnectorTools,
@@ -12,6 +18,13 @@ import {
   updateConnectorPolicy,
   type McpToolPolicyKind,
 } from "@/lib/connectors/service";
+import {
+  createMcpAccessToken,
+  deleteMcpAccessToken,
+  updateMcpAccessToken,
+  type McpAccessScope,
+  type McpAccessTokenView,
+} from "@/lib/mcp-server/tokens";
 import {
   deleteSkill,
   importSkillMarkdown,
@@ -21,6 +34,9 @@ import {
 } from "@/lib/skills/service";
 
 export type SettingsActionResult = { ok: true; count?: number } | { ok: false; error: string };
+export type CreateMcpTokenActionResult =
+  | { ok: true; token: string; record: McpAccessTokenView }
+  | { ok: false; error: string };
 
 function failure(error: unknown): { ok: false; error: string } {
   if (error instanceof ForbiddenError) return { ok: false, error: error.message };
@@ -193,6 +209,117 @@ export async function deleteConnectorAction(input: { id: string }): Promise<Sett
   try {
     const { ctx } = await workspaceCtx({ connector: ["write"] });
     await deleteConnector(ctx, z.uuid().parse(input.id));
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+const createMcpTokenSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  scope: z.enum(["read", "propose"]).default("propose"),
+  includeConnectors: z.boolean().default(true),
+});
+
+export async function createMcpTokenAction(
+  input: z.input<typeof createMcpTokenSchema>,
+): Promise<CreateMcpTokenActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    const data = createMcpTokenSchema.parse(input);
+    const created = await createMcpAccessToken(ctx, data);
+    revalidatePath("/settings");
+    return { ok: true, token: created.token, record: created.record };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function updateMcpTokenAction(input: {
+  id: string;
+  enabled?: boolean;
+  scope?: McpAccessScope;
+  includeConnectors?: boolean;
+}): Promise<SettingsActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    const id = z.uuid().parse(input.id);
+    const scope = input.scope ? z.enum(["read", "propose"]).parse(input.scope) : undefined;
+    await updateMcpAccessToken(ctx, id, {
+      enabled: input.enabled,
+      scope,
+      includeConnectors: input.includeConnectors,
+    });
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function deleteMcpTokenAction(input: { id: string }): Promise<SettingsActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    await deleteMcpAccessToken(ctx, z.uuid().parse(input.id));
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+const aiProviderSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  useServerGateway: z.boolean().default(true),
+  baseUrl: z.string().trim().optional(),
+  apiKey: z.string().trim().optional(),
+  agentModel: z.string().trim().min(1).max(120),
+  visionModel: z.string().trim().max(120).optional(),
+  lightModel: z.string().trim().max(120).optional(),
+  activate: z.boolean().default(true),
+});
+
+export async function createAiProviderAction(
+  input: z.input<typeof aiProviderSchema>,
+): Promise<SettingsActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    const data = aiProviderSchema.parse(input);
+    await createAiProviderProfile(ctx, data);
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function activateAiProviderAction(input: { id: string | null }): Promise<SettingsActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    const id = input.id === null ? null : z.uuid().parse(input.id);
+    await activateAiProviderProfile(ctx, id);
+    revalidatePath("/settings");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function testAiProviderAction(input: { id: string }): Promise<SettingsActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    const result = await testAiProviderProfile(ctx, z.uuid().parse(input.id));
+    return { ok: true, count: result.count };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function deleteAiProviderAction(input: { id: string }): Promise<SettingsActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ connector: ["write"] });
+    await deleteAiProviderProfile(ctx, z.uuid().parse(input.id));
     revalidatePath("/settings");
     return { ok: true };
   } catch (error) {

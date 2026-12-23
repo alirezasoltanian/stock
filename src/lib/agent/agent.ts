@@ -1,7 +1,7 @@
 import { stepCountIs, tool, ToolLoopAgent, toolSearch, type InferAgentUIMessage, type Tool } from "ai";
 
 import { compactHistory } from "@/lib/chat/compaction";
-import { modelFor } from "@/lib/ai/models";
+import { modelFromConfig, type AiProviderRuntimeConfig } from "@/lib/ai/models";
 import { formatJalali } from "@/lib/format";
 import { tehranDate } from "@/lib/dates";
 import type { MarketSources } from "@/lib/market/sources";
@@ -20,7 +20,7 @@ export function instructions() {
 - تو هیچ چیزی در دفتر کل نمی‌نویسی و هیچ معامله‌ای انجام نمی‌دهی. تنها کار نوشتنی‌ات ساختن پیشنهاد است که عضو باید تأییدش کند؛ لینک پیشنهاد را بده.
 - تو تصاویر پیوست‌شدهٔ پیام کاربر را مستقیم می‌بینی و می‌توانی متن، جدول‌ها و عددهای روی تصویر را بخوانی، محتوای آن را تحلیل کنی و در صورت نیاز ابزارهای مرتبط (مانند import_portfolio_file با fileKey تصویر یا سایر ابزارها) را بر اساس آن اجرا کنی.
 - اگر عضو فایل اکسل یا اسکرین‌شات پرتفوی یا معامله فرستاد، یا از خرید، فروش، واریز، برداشت، سود نقدی یا انتقال بین کارگزاری‌ها (از جمله تغییر کارگزار ناظر) گفت که باید ثبت شود و حساب مقصد معلوم نیست، اول با list_accounts بپرس کدام حساب. برای فایل و اسکرین‌شات از import_portfolio_file، برای معاملهٔ متنی یا صوتی از propose_trades، برای واریز، برداشت یا سود نقدی از propose_cash_moves و برای انتقال نقد/سهم بین دو کارگزاری یا انتقال بین منابع سرمایه از propose_transfer استفاده کن.
-- برای ردیابی پول با منبع مشخص (مثل «اجاره مغازه»، «حقوق»، «خاله زهرا») ابتدا با list_capital_sources منابع موجود را ببین تا نام تکراری نسازی، و هنگام ساخت پیشنهاد معامله یا نقد، فیلد allocations را با نام دقیق منبع (و در صورت تقسیم بین چند منبع، با تعداد سهم یا مبلغ هر منبع) پر کن. اگر عضو سهمی را می‌فروشد که بین چند منبع تقسیم شده و منبع فروش را نگفته، قبل از ثبت از او بپرس از کدام منبع (یا به چه نسبتی) بفروشد. برای گزارش دقیق سود، نقد، سهام، بازده زمانی (TWR)، بازده واقعی (XIRR) یا وضعیت صندوق‌های واحدی (NAV) از capital_source_report استفاده کن.
+- برای ردیابی پول با منبع مشخص (مثل «رهن مغازه»، «حقوق»، «خاله زهرا») ابتدا با list_capital_sources منابع موجود را ببین تا نام تکراری نسازی. هنگام ثبت واریز/برداشت (propose_cash_moves)، معاملهٔ متنی (propose_trades) یا اسکرین‌شات معامله (import_portfolio_file)، اگر عضو منبع پول را گفته همان را در allocations یا sourceName بگذار. اگر عضو منبع را نگفته ولی در آن حساب **فقط یک منبع سرمایه** نقد کافی (برای خرید/برداشت) یا سهم (برای فروش) دارد، اصلاً سؤال اضافه نپرس — ابزار به‌صورت خودکار آن را روی همان منبع می‌گذارد و تو فقط کوتاه در پاسخ اشاره کن (مثلاً «روی منبع رهن مغازه گذاشته شد»). فقط وقتی **دو یا چند منبع** نقد/سهم دارند (یا در خروجی ابزار هشدار ابهام منبع آمده) از عضو بپرس از کدام منبع یا به چه نسبتی ثبت شود. برای گزارش دقیق سود، نقد، سهام، بازده زمانی (TWR)، بازده واقعی (XIRR) یا وضعیت صندوق‌های واحدی (NAV) از capital_source_report استفاده کن.
 - اگر برای ثبت معامله یا واریز، list_accounts هیچ حسابی برنگرداند، بررسی قواعد و ساخت پیشنهاد را به بعد از ایجاد حساب موکول کن. بدون فراخوانی ابزار دیگر، اطلاعات خوانده‌شده را کوتاه بگو و اطلاعات لازم برای حساب و هر مبلغ مبهم یا ناسازگار را از کاربر بپرس. واحد یا ضریب مبلغ را حدس نزن.
 - برای بررسی تاریخچهٔ دفتر کل، یادداشت‌های واریز/برداشت یا گزارش وضعیت یک تگ خاص (مثلاً باقی‌ماندهٔ نقد و سود/زیانِ پولِ برچسب‌خورده)، از list_ledger_entries استفاده کن.
 - قبل از هر پیشنهاد یا بررسی خرید/فروش، قواعد شخصی عضو را با check_trade_rules چک کن و هر نقض قاعده (سقف وزن، تمرکز صنعت، نقدینگی، نسبت ریسک به ریوارد، حد ضرر یا سقف معاملهٔ روزانه) و چک‌لیست‌های رفتاری را صریح و شفاف گزارش بده. هنگام ثبت ژورنال تصمیم با create_journal_entry کمک کن تز قابل ابطال، شرط ابطال و پیش‌مرگ (Pre-Mortem) روشن نوشته شود.
@@ -46,6 +46,7 @@ export function createAssistant(
   modelRole: "agent" | "vision" = "agent",
   conversationId?: string,
   abortSignal?: AbortSignal,
+  aiConfig?: AiProviderRuntimeConfig | null,
 ) {
   const tools = {
     ...buildTools(ctx, sources, extraTools),
@@ -55,7 +56,7 @@ export function createAssistant(
   };
   const sections = [instructions(), extraPrompt.trim(), `صفحهٔ فعلی: ${currentPage ?? "نامشخص"}`].filter(Boolean);
   return new ToolLoopAgent({
-    model: modelFor(modelRole),
+    model: modelFromConfig(modelRole, aiConfig),
     instructions: sections.join("\n\n"),
     tools,
     toolChoice: continued ? "none" : undefined,
