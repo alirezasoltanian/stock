@@ -116,3 +116,122 @@ it("rejects forbidden conversation IDs without creating a row", async () => {
   expect(response.status).toBe(404);
   expect(createConversation).not.toHaveBeenCalled();
 });
+
+it("completes ask_user tool output and resumes the assistant with tools still enabled", async () => {
+  const chatId = crypto.randomUUID();
+  vi.mocked(loadMessages).mockResolvedValue([
+    { id: "u1", role: "user", parts: [{ type: "text", text: "دو تا سهمم رو بررسی کن" }] },
+    {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-ask_user",
+          toolCallId: "tc-ask-1",
+          state: "input-available",
+          input: {
+            questions: [
+              {
+                id: "symbols",
+                type: "multi",
+                title: "کدام نمادها بررسی شوند؟",
+                options: [
+                  { id: "folad", label: "فولاد" },
+                  { id: "payazd", label: "پیزد" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+
+  const response = await POST(new Request("http://localhost/api/chat", {
+    method: "POST",
+    body: JSON.stringify({
+      id: chatId,
+      message: {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-ask_user",
+            toolCallId: "tc-ask-1",
+            state: "output-available",
+            output: {
+              answers: { symbols: { choices: ["folad", "payazd"] } },
+              summary: [{ id: "symbols", question: "کدام نمادها بررسی شوند؟", answer: "فولاد، پیزد" }],
+            },
+          },
+        ],
+      },
+    }),
+  }));
+
+  await response.text();
+  expect(response.status).toBe(200);
+  // 4th arg to createAssistant is disableTools: must be false after ask_user so the agent can call follow-up tools.
+  expect(vi.mocked(createAssistant).mock.calls.at(-1)?.[3]).toBe(false);
+  expect(saveMessages).toHaveBeenCalledWith(
+    { organizationId: "org", userId: "u" },
+    chatId,
+    [
+      expect.objectContaining({
+        id: "a1",
+        role: "assistant",
+        parts: [expect.objectContaining({ type: "tool-ask_user", state: "output-available" })],
+      }),
+    ],
+    "web",
+    [],
+  );
+});
+
+it("auto-dismisses a pending ask_user card when the user sends a regular text message instead", async () => {
+  const chatId = "33333333-3333-4333-8333-333333333333";
+  vi.mocked(findConversationAccess).mockResolvedValueOnce("owned");
+  vi.mocked(loadMessages).mockResolvedValueOnce([
+    { id: "u1", role: "user", parts: [{ type: "text", text: "بررسی کن" }] },
+    {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-ask_user",
+          toolCallId: "tc-ask-pending",
+          state: "input-available",
+          input: {
+            questions: [
+              { id: "symbols", title: "کدام نمادها؟", type: "multi", options: [{ id: "folad", label: "فولاد" }] },
+            ],
+          },
+        },
+      ],
+    },
+  ]);
+
+  const response = await POST(new Request("http://localhost/api/chat", {
+    method: "POST",
+    body: JSON.stringify({
+      id: chatId,
+      message: { id: "u2", role: "user", parts: [{ type: "text", text: "فقط فولاد را بررسی کن" }] },
+    }),
+  }));
+
+  await response.text();
+  expect(response.status).toBe(200);
+  expect(saveMessages).toHaveBeenCalledWith(
+    { organizationId: "org", userId: "u" },
+    chatId,
+    [
+      expect.objectContaining({
+        id: "a1",
+        parts: [expect.objectContaining({ type: "tool-ask_user", state: "output-available", output: expect.objectContaining({ dismissed: true }) })],
+      }),
+      expect.objectContaining({ id: "u2", role: "user" }),
+    ],
+    "web",
+    [],
+  );
+});

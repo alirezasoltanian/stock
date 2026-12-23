@@ -27,9 +27,11 @@ import { ChatImageGallery, ImageLightbox, ImageLightboxTrigger, type ChatImageAt
 import { VoiceInput } from "@/components/assistant/voice-input";
 import { useAppActions } from "@/components/assistant/app-actions";
 import { Button } from "@/components/ui/button";
+import { describeAnswer, Questionnaire, type QuestionnaireAnswers } from "@/components/ui/questionnaire";
 import { Spinner } from "@/components/ui/spinner";
 import { createTokenInputController, type TokenInputValue } from "@/components/ui/token-input";
 import { appActionName, appActionResult, type AppActionResult, type RunAppAction } from "@/lib/agent/app-actions";
+import { askUserInput, askUserName, askUserResult, type AskUserResult } from "@/lib/agent/ask-user";
 import { extractDirectivesFromValue, type ChatDirectives } from "@/lib/chat/directives";
 import {
   EXCEL_MIME_TYPE,
@@ -86,6 +88,7 @@ const TOOL_TITLES: Record<string, string> = {
   fee_estimate: "محاسبه‌ی کارمزد",
   tool_search: "جستجوی ابزار",
   [appActionName]: "تغییر نمای برنامه",
+  [askUserName]: "پرسش از شما",
 };
 
 const SUGGESTIONS = ["پورتفوی من الان چقدر می‌ارزد؟", "بازده‌ام را با شاخص و تتر مقایسه کن", "قیمت فولاد چند است؟"];
@@ -196,6 +199,69 @@ function MemorySuggestionCard({ memoryId, content, reason }: { memoryId: string;
         </p>
       )}
     </div>
+  );
+}
+
+function AskUserCard({
+  part,
+  disabled,
+  onSubmitAnswer,
+}: {
+  part: ToolPart;
+  disabled: boolean;
+  onSubmitAnswer: (toolCallId: string, output: AskUserResult) => void;
+}) {
+  const parsedInput = askUserInput.safeParse(part.input);
+  if (!parsedInput.success) return null;
+  const { title, questions } = parsedInput.data;
+
+  if (part.state === "output-available") {
+    const parsedOutput = askUserResult.safeParse(part.output);
+    return (
+      <Questionnaire
+        submitted
+        dismissed={parsedOutput.success ? parsedOutput.data.dismissed : false}
+        title={title}
+        questions={questions}
+        value={parsedOutput.success ? parsedOutput.data.answers : {}}
+      />
+    );
+  }
+
+  if (part.state !== "input-available") {
+    return (
+      <TraceLine status="running">
+        <TraceIcon>
+          <WrenchIcon />
+        </TraceIcon>
+        <TraceTitle>آماده‌سازی گزینه‌های انتخاب…</TraceTitle>
+      </TraceLine>
+    );
+  }
+
+  const handleSubmit = (answers: QuestionnaireAnswers) => {
+    const summary = questions.map((q) => ({
+      id: q.id,
+      question: q.title,
+      answer: describeAnswer(q, answers[q.id]) ?? "رد شده",
+    }));
+    onSubmitAnswer(part.toolCallId, { answers, summary });
+  };
+
+  const handleDismiss = () => {
+    const answers: QuestionnaireAnswers = Object.fromEntries(questions.map((q) => [q.id, { skipped: true }]));
+    const summary = questions.map((q) => ({ id: q.id, question: q.title, answer: "رد شده" }));
+    onSubmitAnswer(part.toolCallId, { dismissed: true, answers, summary });
+  };
+
+  return (
+    <Questionnaire
+      title={title}
+      questions={questions}
+      disabled={disabled}
+      onSubmit={handleSubmit}
+      onDismiss={handleDismiss}
+    />
   );
 }
 
@@ -376,7 +442,9 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
       },
     }),
     sendAutomaticallyWhen: ({ messages: transcript }) => !turn.current?.signal.aborted &&
-      !!transcript.at(-1)?.parts.some((part) => isToolPart(part) && toolName(part) === appActionName && part.state === "output-available") &&
+      !!transcript.at(-1)?.parts.some(
+        (part) => isToolPart(part) && (toolName(part) === appActionName || toolName(part) === askUserName) && part.state === "output-available",
+      ) &&
       lastAssistantMessageIsCompleteWithToolCalls({ messages: transcript }),
     async onToolCall({ toolCall }) {
       if (toolCall.toolName !== appActionName || toolCall.providerExecuted) return;
@@ -690,6 +758,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
           }
           const { offered, cited } = messageSources(message);
           const tools = message.parts.filter(isToolPart);
+          const traceTools = tools.filter((part) => toolName(part) !== askUserName);
           const copyText = copyableText(message);
           const { images: assistantImages, otherFiles: assistantFiles } = splitFileParts(message.parts);
           return (
@@ -706,22 +775,40 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
                       ))}
                     </div>
                   )}
-                  {(tools.length > 0 || message.parts.some((part) => part.type === "reasoning")) && (
+                  {(traceTools.length > 0 || message.parts.some((part) => part.type === "reasoning")) && (
                     <Trace>
                       {message.parts.some((part) => part.type === "reasoning") && (
-                        <TraceLine status={running && tools.length === 0 ? "running" : undefined}>
+                        <TraceLine status={running && traceTools.length === 0 ? "running" : undefined}>
                           <TraceIcon>
                             <BrainIcon />
                           </TraceIcon>
                           <TraceTitle>فکر کردن</TraceTitle>
                         </TraceLine>
                       )}
-                      {tools.map((part) => (
+                      {traceTools.map((part) => (
                         <ToolLine key={part.toolCallId} part={part} running={running} run={run} />
                       ))}
                     </Trace>
                   )}
-                  {message.parts.map((part, i) => (part.type === "text" && part.text ? <Markdown key={i} text={part.text} sources={offered} /> : null))}
+                  {message.parts.map((part, i) => {
+                    if (part.type === "text" && part.text) {
+                      return <Markdown key={i} text={part.text} sources={offered} />;
+                    }
+                    if (isToolPart(part) && toolName(part) === askUserName) {
+                      return (
+                        <AskUserCard
+                          key={part.toolCallId}
+                          part={part}
+                          disabled={busy || index !== messages.length - 1}
+                          onSubmitAnswer={(toolCallId, output) => {
+                            turn.current = new AbortController();
+                            void addToolOutput({ tool: askUserName, toolCallId, output });
+                          }}
+                        />
+                      );
+                    }
+                    return null;
+                  })}
                   {!cited.size && offered.size > 0 && (
                     <TraceCollapsible>
                       <TraceCollapsibleTrigger>پست‌های بررسی‌شده (بدون ارجاع مشخص)</TraceCollapsibleTrigger>

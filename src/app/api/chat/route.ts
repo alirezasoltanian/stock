@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { createAssistant, type AssistantMessage } from "@/lib/agent/agent";
 import { appActionName, appActionResult } from "@/lib/agent/app-actions";
+import { askUserName, askUserResult } from "@/lib/agent/ask-user";
 import { navigationCommand } from "@/lib/agent/navigation-command";
 import { resolveActiveAiConfig } from "@/lib/ai/providers";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
@@ -54,22 +55,71 @@ function isGatewayAccessError(error: unknown): boolean {
     ("lastError" in error && isGatewayAccessError(error.lastError));
 }
 
-function completeAction(saved: UIMessage, incoming: z.infer<typeof body>["message"]) {
+function completeClientTools(saved: UIMessage, incoming: z.infer<typeof body>["message"]) {
   if (saved.role !== "assistant" || saved.id !== incoming.id) return;
-  const outputs = new Map(incoming.parts.flatMap((part) => {
-    if (part.type !== `tool-${appActionName}` || part.state !== "output-available") return [];
-    const output = appActionResult.safeParse(part.output);
-    return output.success ? [[part.toolCallId, output.data] as const] : [];
-  }));
-  let changed = false;
+  const appOutputs = new Map(
+    incoming.parts.flatMap((part) => {
+      if (part.type !== `tool-${appActionName}` || part.state !== "output-available") return [];
+      const output = appActionResult.safeParse(part.output);
+      return output.success ? [[part.toolCallId, output.data] as const] : [];
+    }),
+  );
+  const askOutputs = new Map(
+    incoming.parts.flatMap((part) => {
+      if (part.type !== `tool-${askUserName}` || part.state !== "output-available") return [];
+      const output = askUserResult.safeParse(part.output);
+      return output.success ? [[part.toolCallId, output.data] as const] : [];
+    }),
+  );
+  let completedApp = false;
+  let completedAsk = false;
   const parts = saved.parts.map((part): UIMessage["parts"][number] => {
-    if (part.type !== `tool-${appActionName}` || part.state !== "input-available") return part;
-    const output = outputs.get(part.toolCallId);
-    if (!output) return part;
-    changed = true;
-    return { ...part, state: "output-available", output };
+    if (part.type === `tool-${appActionName}` && part.state === "input-available") {
+      const output = appOutputs.get(part.toolCallId);
+      if (!output) return part;
+      completedApp = true;
+      return { ...part, state: "output-available", output };
+    }
+    if (part.type === `tool-${askUserName}` && part.state === "input-available") {
+      const output = askOutputs.get(part.toolCallId);
+      if (!output) return part;
+      completedAsk = true;
+      return { ...part, state: "output-available", output };
+    }
+    return part;
   });
-  if (changed) return { ...saved, parts };
+  if (completedApp || completedAsk) {
+    // Keep tools enabled after ask_user so the agent can execute tools for the user's chosen options.
+    return { message: { ...saved, parts }, disableTools: completedApp && !completedAsk };
+  }
+}
+
+function dismissPendingAskUser(messages: UIMessage[]) {
+  const updated: UIMessage[] = [];
+  const next = messages.map((msg) => {
+    if (msg.role !== "assistant") return msg;
+    let changed = false;
+    const parts = msg.parts.map((part): UIMessage["parts"][number] => {
+      if (part.type === `tool-${askUserName}` && part.state === "input-available") {
+        changed = true;
+        return {
+          ...part,
+          state: "output-available",
+          output: {
+            dismissed: true,
+            answers: {},
+            summary: [{ id: "override", question: "پاسخ کاربر", answer: "کاربر به‌جای انتخاب از دکمه‌ها پیام جدیدی ارسال کرد" }],
+          },
+        };
+      }
+      return part;
+    });
+    if (!changed) return msg;
+    const resolved = { ...msg, parts };
+    updated.push(resolved);
+    return resolved;
+  });
+  return { messages: next, updated };
 }
 
 export async function POST(request: Request) {
@@ -89,6 +139,7 @@ export async function POST(request: Request) {
   if (!history) return NextResponse.json({ error: "گفتگو پیدا نشد." }, { status: 404 });
 
   let stored: { message: UIMessage; inline: Map<string, string> };
+  let disableTools = false;
   const lastUser = history.findLastIndex((entry) => entry.role === "user");
   const existing = history.findIndex((entry) => entry.id === message.id);
   const replaying = replay && !continued && existing !== -1;
@@ -100,9 +151,10 @@ export async function POST(request: Request) {
   try {
     if (continued) {
       const last = history.at(-1);
-      const completed = last && completeAction(last, message);
+      const completed = last && completeClientTools(last, message);
       if (!completed) return NextResponse.json({ error: "نتیجهٔ اکشن با گفتگو تطبیق ندارد." }, { status: 409 });
-      stored = { message: completed, inline: new Map() };
+      stored = { message: completed.message, inline: new Map() };
+      disableTools = completed.disableTools;
     } else if (replaying) {
       const saved = history[lastUser];
       const text = message.parts.find((part) => part.type === "text")?.text;
@@ -131,7 +183,8 @@ export async function POST(request: Request) {
   } catch (error) {
     return NextResponse.json({ error: (error as Error).message }, { status: 400 });
   }
-  const transcript = [...previous.filter((entry) => entry.id !== stored.message.id), stored.message];
+  const resolvedPrevious = !continued ? dismissPendingAskUser(previous) : { messages: previous, updated: [] };
+  const transcript = [...resolvedPrevious.messages.filter((entry) => entry.id !== stored.message.id), stored.message];
   const provisionalTitle = !existedChat ? (provisionalTitleFrom(stored.message) ?? "گفتگوی تازه") : null;
   let titlePromise: Promise<string | null> | null = null;
   if (!existedChat) {
@@ -139,7 +192,7 @@ export async function POST(request: Request) {
     titlePromise = generateConversationTitle(stored.message);
     await createConversation(member, "web", { id, title: provisionalTitle });
   }
-  await saveMessages(member, id, [stored.message], "web", replacedReplies);
+  await saveMessages(member, id, [...resolvedPrevious.updated, stored.message], "web", replacedReplies);
 
   if (continued && getNavigation(history[lastUser])) {
     return createUIMessageStreamResponse({
@@ -228,7 +281,7 @@ export async function POST(request: Request) {
           writer.write({ type: "data-progress", transient: true, data: "model" });
           const stream = await createAgentUIStream({
             agent: createAssistant(
-              member, liveSources, currentPage, continued, extraPrompt, mcp.tools,
+              member, liveSources, currentPage, disableTools, extraPrompt, mcp.tools,
               stored.inline.size > 0 ? "vision" : "agent",
               id,
               request.signal,
