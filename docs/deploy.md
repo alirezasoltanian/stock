@@ -55,3 +55,39 @@ docker compose run --rm worker node_modules/.bin/tsx scripts/backfill-workspaces
   ```bash
   docker compose logs -f worker
   ```
+
+## اینباکس مستقیم تلگرام با Matsurify Gateway (کاملاً ایزوله برای همین پروژه)
+
+برای دریافت مستقیم پیام‌های فورواردشده در تلگرام روی سرور ایران — **بدون تغییر تنظیمات کل VPS و بدون اثر روی پروژه‌های دیگر** — یک سایدکار اختیاری به اسم `stock-telegram-proxy` در `docker-compose.yml` زیر پروفایل `telegram-proxy` تعریف شده است:
+
+- فقط داخل شبکهٔ داخلی همین پروژه (`default`) است، هیچ پورتی روی هاست باز نمی‌کند و به `shared_network` وصل نمی‌شود.
+- پروکسی **فقط** به کلاینت تلگرام (`TELEGRAM_PROXY_URL`) داده می‌شود؛ بله، TSETMC، کدال، Postgres، MinIO و گیت‌وی همچنان مستقیم روی شبکه ایران کار می‌کنند.
+- اگر اینترنت بین‌الملل یا اشتراک قطع شود، لوپ تلگرام آرام منتظر می‌ماند و **بله (گروه خصوصی یا دستور `/save` در پی‌وی) بدون وقفه به‌عنوان مسیر پشتیبان کار می‌کند**؛ همچنین منابع کانال بر اساس `@username` یکپارچه می‌شوند تا کارنامهٔ کانال‌ها دو تکه نشود.
+
+### راه‌اندازی
+
+1. در `.env.production` مقادیر زیر را اضافه کنید:
+
+   ```dotenv
+   TELEGRAM_BOT_TOKEN=...
+   TELEGRAM_PROXY_USER=stock
+   TELEGRAM_PROXY_PASS=یک-رمز-تصادفی
+   TELEGRAM_PROXY_URL=http://stock:یک-رمز-تصادفی@stock-telegram-proxy:8080
+   MATSURIFY_SUB_URL=https://لینک-اشتراک-متسوریفای
+   MATSURIFY_MODE=fastest
+   ```
+
+2. با پروفایل `telegram-proxy` بالا بیاورید:
+
+   ```bash
+   docker compose --env-file .env.production --profile telegram-proxy up -d
+   ```
+
+   *(اگر GHCR از سرور ایران مستقیم در دسترس نبود، ایمیج `ghcr.io/matsurify-vpn/matsurify-gateway:latest` را روی یک سیستم دیگر `docker pull` و `docker save | gzip` کرده و روی سرور با `docker load` وارد کنید.)*
+
+3. در صفحهٔ `/channels` دکمهٔ «ساخت کد اتصال اینباکس» را بزنید و `/bind CODE` را داخل **کانال خصوصی تلگرام** (که بات در آن ادمین است) یا مستقیم در **پی‌وی بات تلگرام** بفرستید.
+4. برای خاموش کردن کامل سایدکار در هر زمان بدون دست زدن به وب و بله:
+
+   ```bash
+   docker compose stop stock-telegram-proxy && docker compose rm -f stock-telegram-proxy
+   ```

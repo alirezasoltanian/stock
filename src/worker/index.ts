@@ -1,14 +1,26 @@
-// Long-running process: background jobs, schedules, and the Bale bot via long polling (ADR 0007).
+// Long-running process: background jobs, schedules, and Bale + Telegram bots via long polling (ADR 0007).
 import { PgBoss } from "pg-boss";
 
 import { db } from "@/db";
 import { startBalePolling } from "@/lib/bale/bot";
-import { createBaleClient } from "@/lib/bale/client";
+import { createBaleClient, type BaleClient } from "@/lib/bale/client";
 import { liveSources } from "@/lib/market/sources";
+import { startTelegramPolling } from "@/lib/telegram/bot";
+import { createTelegramClient } from "@/lib/telegram/client";
 
 import { jobs } from "./jobs";
 
 const TIMEZONE = "Asia/Tehran";
+
+function safeProxyLabel(proxyUrl?: string): string | undefined {
+  if (!proxyUrl) return undefined;
+  try {
+    const parsed = new URL(proxyUrl);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return undefined;
+  }
+}
 
 async function main() {
   const connectionString = process.env.DATABASE_URL;
@@ -25,20 +37,43 @@ async function main() {
   }
   console.log(`[worker] started with ${jobs.length} job(s)`);
 
-  const baleAbort = new AbortController();
+  const botAbort = new AbortController();
   const baleToken = process.env.BALE_BOT_TOKEN?.trim();
+  let bale: BaleClient | undefined;
   let baleLoop: Promise<void> | null = null;
   if (baleToken) {
-    const bale = createBaleClient(baleToken);
-    baleLoop = startBalePolling({ db, bale, sources: liveSources, appBaseUrl: process.env.BETTER_AUTH_URL }, baleAbort.signal);
+    bale = createBaleClient(baleToken);
+    baleLoop = startBalePolling({ db, bale, sources: liveSources, appBaseUrl: process.env.BETTER_AUTH_URL }, botAbort.signal);
   } else {
-    console.log("[bale] BALE_BOT_TOKEN not set; skipping bot polling");
+    console.log("[bale] BALE_BOT_TOKEN not set; skipping Bale bot polling");
+  }
+
+  const telegramToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const telegramProxyUrl = process.env.TELEGRAM_PROXY_URL?.trim() || undefined;
+  let telegramLoop: Promise<void> | null = null;
+  if (telegramToken) {
+    try {
+      const telegram = createTelegramClient(telegramToken, { proxyUrl: telegramProxyUrl });
+      telegramLoop = startTelegramPolling(
+        { db, telegram, bale, sources: liveSources },
+        botAbort.signal,
+        { proxyLabel: safeProxyLabel(telegramProxyUrl) },
+      );
+    } catch (error) {
+      console.error("[telegram] failed to initialize client (Bale unaffected):", (error as Error).message);
+    }
+  } else {
+    console.log("[telegram] TELEGRAM_BOT_TOKEN not set; skipping Telegram inbox polling");
   }
 
   const shutdown = async (signal: string) => {
     console.log(`[worker] ${signal}, stopping`);
-    baleAbort.abort();
-    await Promise.allSettled([boss.stop({ graceful: true, timeout: 20_000 }), baleLoop ?? Promise.resolve()]);
+    botAbort.abort();
+    await Promise.allSettled([
+      boss.stop({ graceful: true, timeout: 20_000 }),
+      baleLoop ?? Promise.resolve(),
+      telegramLoop ?? Promise.resolve(),
+    ]);
     process.exit(0);
   };
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

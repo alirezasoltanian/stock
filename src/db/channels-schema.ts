@@ -11,7 +11,7 @@ export const channelContextMode = pgEnum("channel_context_mode", ["today", "sinc
 export const branchAllocationMode = pgEnum("branch_allocation_mode", ["percent_of_equity", "fixed_amount", "risk_based"]);
 export const signalOutcomeStatus = pgEnum("signal_outcome_status", ["open", "hit_target", "hit_stop", "closed"]);
 
-/** Private Bale inbox channel where the bot is admin and receives forwarded market messages. */
+/** Private Bale or Telegram inbox channel/group/chat where the bot receives forwarded market messages. */
 export const baleInboxChannel = pgTable(
   "bale_inbox_channel",
   {
@@ -19,14 +19,18 @@ export const baleInboxChannel = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
-    baleChatId: text("bale_chat_id").notNull().unique(),
+    platform: text("platform", { enum: ["bale", "telegram"] }).notNull().default("bale"),
+    baleChatId: text("bale_chat_id").notNull(),
     title: text("title").notNull(),
     username: text("username"),
     active: boolean("active").notNull().default(true),
     linkedBy: text("linked_by").references(() => user.id, { onDelete: "set null" }),
     linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("bale_inbox_channel_org_idx").on(t.organizationId)],
+  (t) => [
+    uniqueIndex("bale_inbox_channel_platform_chat_uidx").on(t.platform, t.baleChatId),
+    index("bale_inbox_channel_org_idx").on(t.organizationId),
+  ],
 );
 
 /** An analyst, person, or channel whose signals are tracked and scored. */

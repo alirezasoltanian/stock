@@ -32,6 +32,35 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
+  # Optional project-isolated Matsurify Gateway sidecar exclusively for stock-worker's Telegram bot.
+  # Stays on this project's private `default` network with zero host ports and zero impact on other VPS projects.
+  # Enable with: docker compose --env-file .env.production --profile telegram-proxy up -d
+  stock-telegram-proxy:
+    profiles: ["telegram-proxy"]
+    image: ${MATSURIFY_IMAGE:-ghcr.io/matsurify-vpn/matsurify-gateway:latest}
+    container_name: stock-telegram-proxy
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - stock-telegram-proxy-data:/data
+    environment:
+      PROXY_BIND: "0.0.0.0"
+      HTTP_PORT: "8080"
+      PROXY_USER: ${TELEGRAM_PROXY_USER:-stock}
+      PROXY_PASS: ${TELEGRAM_PROXY_PASS:-change-me-local-proxy}
+      WEB_ENABLED: ${MATSURIFY_WEB_ENABLED:-false}
+      SUB_URL: ${MATSURIFY_SUB_URL:-}
+      MODE: ${MATSURIFY_MODE:-fastest}
+      LOCATIONS: ${MATSURIFY_LOCATIONS:-}
+      WORKERS: ${MATSURIFY_WORKERS:-2}
+      XRAY_MEMORY: ${MATSURIFY_XRAY_MEMORY:-48MiB}
+    networks: [default]
+
+volumes:
+  stock-telegram-proxy-data:
+
 networks:
   proxy:
     name: ${PROXY_NETWORK:-shared_network}

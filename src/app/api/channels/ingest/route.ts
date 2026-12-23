@@ -5,10 +5,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { db } from "@/db";
-import { member, organization, portfolioBranch } from "@/db/schema";
-import { createBaleClient, type BaleInlineKeyboard } from "@/lib/bale/client";
-import { listWorkspaceBaleLinks } from "@/lib/bale/link";
-import { extractForwardSource, ITEM_KIND_LABELS } from "@/lib/channels/engine";
+import { member, organization } from "@/db/schema";
+import { createBaleClient } from "@/lib/bale/client";
+import { notifyChannelSignalOnBale } from "@/lib/channels/alerts";
+import { extractForwardSource } from "@/lib/channels/engine";
 import { extractChannelSignal } from "@/lib/channels/extract";
 import { ingestChannelItem, makeDedupeKey } from "@/lib/channels/service";
 import { liveSources } from "@/lib/market/sources";
@@ -147,31 +147,19 @@ export async function POST(request: Request) {
 
   // Notify linked Bale chats if this is a fresh signal or overlaps with portfolio holdings
   const baleToken = process.env.BALE_BOT_TOKEN?.trim();
-  const isSignal = extracted.kind === "signal_buy" || extracted.kind === "signal_sell";
-  const hasOverlap = ingested.overlappingHoldings.length > 0;
-  if (baleToken && !ingested.duplicate && extracted.kind !== "noise" && (isSignal || hasOverlap)) {
-    const links = await listWorkspaceBaleLinks(db, ctx.organizationId);
-    if (links.length > 0) {
-      const bale = createBaleClient(baleToken);
-      const branches = isSignal
-        ? await db.select().from(portfolioBranch).where(eq(portfolioBranch.organizationId, ctx.organizationId)).limit(4)
-        : [];
-      const keyboard: BaleInlineKeyboard | undefined =
-        branches.length > 0 && ingested.item.primarySymbol
-          ? {
-              inline_keyboard: branches.map((b) => [
-                { text: `🌿 افزودن به شاخه «${b.name}»`, callback_data: `bradd:${b.id}:${ingested.item.id}` },
-              ]),
-            }
-          : undefined;
-      const header = hasOverlap
-        ? `🔔 تلاقی با سبد شما (${ingested.overlappingHoldings.join("، ")}) — ${ITEM_KIND_LABELS[extracted.kind]}`
-        : `📡 ${ITEM_KIND_LABELS[extracted.kind]} جدید — ${ingested.item.primarySymbol ?? ""}`;
-      const alertText = `${header}\nمنبع: ${ingested.sourceName}\n${extracted.summary}`;
-      for (const link of links) {
-        await bale.sendMessage({ chatId: link.baleChatId, text: alertText, replyMarkup: keyboard }).catch(() => {});
-      }
-    }
+  if (baleToken) {
+    await notifyChannelSignalOnBale({
+      db,
+      bale: createBaleClient(baleToken),
+      organizationId: ctx.organizationId,
+      itemId: ingested.item.id,
+      kind: extracted.kind,
+      primarySymbol: ingested.item.primarySymbol,
+      summary: extracted.summary,
+      sourceName: ingested.sourceName,
+      overlappingHoldings: ingested.overlappingHoldings,
+      duplicate: ingested.duplicate,
+    });
   }
 
   return NextResponse.json({

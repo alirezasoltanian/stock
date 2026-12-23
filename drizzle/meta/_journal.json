@@ -134,6 +134,13 @@
       "when": 1797860785780,
       "tag": "0018_capital_sources_and_transfers",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798031821368,
+      "tag": "0019_telegram_inbox_platform",
+      "breakpoints": true
     }
   ]
 }

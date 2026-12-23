@@ -39,7 +39,7 @@ export default async function ChannelsPage() {
         <div>
           <h1 className="text-2xl font-bold">کانال‌ها و شاخه‌های آزمایشی</h1>
           <p className="text-sm text-muted-foreground">
-            کانال اینباکس بله، کارنامهٔ بی‌طرفانهٔ تحلیلگران و درخت گیتی شاخه‌های What-If برای سنجش سیگنال‌ها پیش از ادغام در `main`.
+            اینباکس تلگرام و بله (پشتیبان)، کارنامهٔ بی‌طرفانهٔ تحلیلگران و درخت گیتی شاخه‌های What-If برای سنجش سیگنال‌ها پیش از ادغام در `main`.
           </p>
         </div>
         {editable && (
@@ -53,16 +53,21 @@ export default async function ChannelsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <RadioIcon className="size-4" /> کانال اینباکس بله و کنترل کانتکست
+            <RadioIcon className="size-4" /> اینباکس تلگرام / بله و کنترل کانتکست
           </CardTitle>
           <CardDescription>
-            پیام‌های فورواردشده (متن، عکس، ویس مستقیم و فایل) با تشخیص منبع ذخیره می‌شوند و فقط پیام‌های بازهٔ فعال وارد کانتکست دستیار می‌شوند.
+            پیام‌های فورواردشده از تلگرام یا بله (متن، عکس، ویس و فایل) با تشخیص منبع واحد ذخیره می‌شوند و فقط پیام‌های بازهٔ فعال وارد کانتکست دستیار می‌شوند.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
           <InboxBindBar
             editable={editable}
-            channels={dash.inboxChannels.map((c) => ({ id: c.id, title: c.title, baleChatId: c.baleChatId }))}
+            channels={dash.inboxChannels.map((c) => ({
+              id: c.id,
+              title: c.title,
+              baleChatId: c.baleChatId,
+              platform: c.platform,
+            }))}
           />
           <ContextCursorBar mode={dash.cursor.mode} windowDays={dash.cursor.windowDays} focusFilter={dash.cursor.focusFilter} />
         </CardContent>

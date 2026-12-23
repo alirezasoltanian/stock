@@ -1,7 +1,7 @@
 import { telegramPostLink } from "./post-links";
 import { createHash } from "node:crypto";
 
-import { and, asc, desc, eq, gt, gte, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import {
   baleInboxChannel,
@@ -36,14 +36,16 @@ import {
 } from "./engine";
 
 export type ContextMode = "today" | "since" | "window" | "all";
+export type InboxPlatform = "bale" | "telegram";
 
-/** Consumes a 10-minute one-time code to bind a private Bale inbox channel to a workspace. */
+/** Consumes a 10-minute one-time code to bind a private Bale or Telegram inbox channel/group/chat to a workspace. */
 export async function bindInboxChannelByCode(
   db: Db,
-  input: { code: string; baleChatId: string; title: string; username?: string | null },
+  input: { code: string; baleChatId: string; title: string; username?: string | null; platform?: InboxPlatform },
   now = new Date(),
 ) {
   const normalized = input.code.trim().toUpperCase();
+  const platform: InboxPlatform = input.platform ?? "bale";
   return db.transaction(async (tx) => {
     const [consumed] = await tx
       .update(baleLinkCode)
@@ -56,6 +58,7 @@ export async function bindInboxChannelByCode(
       .insert(baleInboxChannel)
       .values({
         organizationId: consumed.organizationId,
+        platform,
         baleChatId: input.baleChatId,
         title: input.title.trim() || `کانال ${input.baleChatId}`,
         username: input.username ?? null,
@@ -64,7 +67,7 @@ export async function bindInboxChannelByCode(
         linkedAt: now,
       })
       .onConflictDoUpdate({
-        target: baleInboxChannel.baleChatId,
+        target: [baleInboxChannel.platform, baleInboxChannel.baleChatId],
         set: {
           organizationId: consumed.organizationId,
           title: input.title.trim() || `کانال ${input.baleChatId}`,
@@ -80,11 +83,17 @@ export async function bindInboxChannelByCode(
   });
 }
 
-export async function getInboxChannelByChatId(db: Db, baleChatId: string) {
+export async function getInboxChannelByChatId(db: Db, baleChatId: string, platform: InboxPlatform = "bale") {
   const [row] = await db
     .select()
     .from(baleInboxChannel)
-    .where(and(eq(baleInboxChannel.baleChatId, baleChatId), eq(baleInboxChannel.active, true)));
+    .where(
+      and(
+        eq(baleInboxChannel.platform, platform),
+        eq(baleInboxChannel.baleChatId, baleChatId),
+        eq(baleInboxChannel.active, true),
+      ),
+    );
   return row ?? null;
 }
 
@@ -102,12 +111,65 @@ export async function unlinkInboxChannel(ctx: WorkspaceCtx, id: string) {
     .where(and(eq(baleInboxChannel.id, id), eq(baleInboxChannel.organizationId, ctx.organizationId)));
 }
 
+function normalizeHandle(username?: string | null): string | null {
+  const clean = username?.trim().replace(/^@+/, "");
+  return clean ? clean : null;
+}
+
 async function upsertSignalSource(ctx: WorkspaceCtx, source: ExtractedForwardSource) {
+  const cleanUsername = normalizeHandle(source.username);
+
   const [existing] = await ctx.db
     .select()
     .from(signalSource)
     .where(and(eq(signalSource.organizationId, ctx.organizationId), eq(signalSource.externalKey, source.externalKey)));
-  if (existing) return existing;
+  if (existing) {
+    const patch: Partial<typeof signalSource.$inferInsert> = {};
+    if (!existing.username && cleanUsername) patch.username = cleanUsername;
+    if (existing.name.startsWith("@") && source.name && !source.name.startsWith("@")) patch.name = source.name;
+    if (Object.keys(patch).length > 0) {
+      const [updated] = await ctx.db
+        .update(signalSource)
+        .set(patch)
+        .where(eq(signalSource.id, existing.id))
+        .returning();
+      return updated ?? existing;
+    }
+    return existing;
+  }
+
+  // Unify channels across Telegram direct & Bale fallback when they share the same @username
+  if (cleanUsername) {
+    const lowerUsername = cleanUsername.toLowerCase();
+    const [byHandle] = await ctx.db
+      .select()
+      .from(signalSource)
+      .where(
+        and(
+          eq(signalSource.organizationId, ctx.organizationId),
+          sql`lower(ltrim(coalesce(${signalSource.username}, ''), '@')) = ${lowerUsername}`,
+        ),
+      )
+      .limit(1);
+    if (byHandle) {
+      const patch: Partial<typeof signalSource.$inferInsert> = {};
+      if (byHandle.externalKey.startsWith("handle:") && source.externalKey.startsWith("tg:")) {
+        patch.externalKey = source.externalKey;
+      }
+      if (byHandle.name.startsWith("@") && source.name && !source.name.startsWith("@")) {
+        patch.name = source.name;
+      }
+      if (Object.keys(patch).length > 0) {
+        const [updated] = await ctx.db
+          .update(signalSource)
+          .set(patch)
+          .where(eq(signalSource.id, byHandle.id))
+          .returning();
+        return updated ?? byHandle;
+      }
+      return byHandle;
+    }
+  }
 
   const [created] = await ctx.db
     .insert(signalSource)
@@ -116,7 +178,7 @@ async function upsertSignalSource(ctx: WorkspaceCtx, source: ExtractedForwardSou
       externalKey: source.externalKey,
       name: source.name,
       origin: source.origin,
-      username: source.username,
+      username: cleanUsername,
     })
     .returning();
   return created;

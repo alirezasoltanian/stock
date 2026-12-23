@@ -1,10 +1,11 @@
 import { convertToModelMessages, type UIMessage } from "ai";
 import { eq } from "drizzle-orm";
 
-import { channelItem, portfolioBranch } from "@/db/schema";
+import { channelItem } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { createAssistant } from "@/lib/agent/agent";
 import { roleCan } from "@/lib/auth/permissions";
+import { notifyChannelSignalOnBale } from "@/lib/channels/alerts";
 import { baleCitations, feedSources, type FeedSource } from "@/lib/channels/citations";
 import { postLink } from "@/lib/channels/post-links";
 import { ITEM_KIND_LABELS, extractForwardSource } from "@/lib/channels/engine";
@@ -53,7 +54,7 @@ import {
   type BaleMessage,
   type BaleUpdate,
 } from "./client";
-import { getLinkByBaleUser, listWorkspaceBaleLinks, redeemLinkCode, setActiveConversation } from "./link";
+import { getLinkByBaleUser, redeemLinkCode, setActiveConversation } from "./link";
 import { understandBaleAudio } from "./media";
 
 export type AssistantProgress = {
@@ -839,8 +840,86 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
     await deps.bale.sendMessage({
       chatId,
       replyToMessageId: message.message_id,
-      text: "دستور `/bind` را باید داخل **گروه یا کانال اینباکس** بفرستید (نه پی‌وی بات).\nدر پیام‌رسان بله معمولاً بات‌ها فقط در **گروه خصوصی** به پیام‌ها دسترسی دارند؛ یک گروه خصوصی بسازید، بات را عضو و مدیر کنید و داخل همان گروه `/bind CODE` را بفرستید.",
+      text: "دستور `/bind` را باید داخل **گروه خصوصی اینباکس بله** بفرستید (نه پی‌وی بات).\nیک گروه خصوصی در بله بسازید، بات را عضو و مدیر کنید و داخل همان گروه `/bind CODE` را بفرستید.\n\n💡 برای ثبت سریع یک پیام کانال مستقیم از همین پی‌وی هم می‌توانید با `/save متن پیام` بفرستید.",
     });
+    return;
+  }
+
+  const saveMatch = /^\/(?:save|channel)(?:\s+([\s\S]+))?$/i.exec(rawText);
+  if (saveMatch) {
+    const saveText = (saveMatch[1] ?? "").trim();
+    const savePhoto = message.photo?.at(-1);
+    const saveAudio = message.voice ?? message.audio;
+    if (!saveText && !savePhoto && !saveAudio && !message.document) {
+      await deps.bale.sendMessage({
+        chatId,
+        replyToMessageId: message.message_id,
+        text: "بعد از `/save` متن پیام کانال (یا عکس/ویس با کپشن `/save`) را بفرستید تا در فید کانال‌ها ثبت شود.",
+      });
+      return;
+    }
+    const storagePut = deps.storagePut ?? ((file) => fileStorage().put(file));
+    const extractor = deps.extractSignal ?? extractChannelSignal;
+    let media: { bytes: Uint8Array; mediaType: string } | undefined;
+    let uploadMedia: (() => Promise<{ key: string }>) | undefined;
+    let mediaType: string | null = null;
+    try {
+      if (savePhoto) {
+        const file = await deps.bale.downloadFile(savePhoto.file_id, { fileName: "channel-photo.jpg", mediaType: "image/jpeg" });
+        uploadMedia = () => storagePut({ workspaceId: link.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
+        media = { bytes: file.bytes, mediaType: file.mediaType };
+        mediaType = file.mediaType;
+      } else if (saveAudio) {
+        const file = await deps.bale.downloadFile(saveAudio.file_id, { fileName: "channel-voice.ogg", mediaType: saveAudio.mime_type ?? "audio/ogg" });
+        uploadMedia = () => storagePut({ workspaceId: link.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
+        media = { bytes: file.bytes, mediaType: file.mediaType };
+        mediaType = file.mediaType;
+      } else if (message.document) {
+        const file = await deps.bale.downloadFile(message.document.file_id, { fileName: message.document.file_name, mediaType: message.document.mime_type });
+        uploadMedia = () => storagePut({ workspaceId: link.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
+        if (file.mediaType.startsWith("image/") || file.mediaType === "application/pdf" || file.mediaType.startsWith("audio/")) {
+          media = { bytes: file.bytes, mediaType: file.mediaType };
+        }
+        mediaType = file.mediaType;
+      }
+      const source = extractForwardSource({ ...message, text: saveText, caption: saveText });
+      const dedupeKey = makeDedupeKey({
+        forwardChatId: message.forward_from_chat?.id ?? message.forward_from?.id,
+        forwardMessageId: message.forward_from_message_id,
+        text: saveText,
+        mediaBytes: media?.bytes,
+      });
+      const extracted = await extractor({ text: saveText || undefined, media });
+      const ingested = await ingestChannelItem(ctx, deps.sources, {
+        dedupeKey,
+        source,
+        kind: extracted.kind,
+        symbols: extracted.symbols,
+        primarySymbol: extracted.primarySymbol,
+        summary: extracted.summary,
+        rawText: saveText,
+        uploadMedia,
+        mediaType,
+        entryPriceRial: extracted.entryPriceRial ? BigInt(Math.round(extracted.entryPriceRial)) : null,
+        targetPriceRial: extracted.targetPriceRial ? BigInt(Math.round(extracted.targetPriceRial)) : null,
+        stopLossRial: extracted.stopLossRial ? BigInt(Math.round(extracted.stopLossRial)) : null,
+        publishedAt: new Date(),
+      });
+      const sym = ingested.item.primarySymbol ? `[${ingested.item.primarySymbol}] ` : "";
+      await deps.bale.sendMessage({
+        chatId,
+        replyToMessageId: message.message_id,
+        text: ingested.duplicate
+          ? `ℹ️ این پیام قبلاً از منبع «${ingested.sourceName}» ثبت شده بود.`
+          : `✅ در فید کانال‌ها ثبت شد (${ITEM_KIND_LABELS[extracted.kind]}):\n${sym}${extracted.summary}\nمنبع: ${ingested.sourceName}`,
+      });
+    } catch (error) {
+      await deps.bale.sendMessage({
+        chatId,
+        replyToMessageId: message.message_id,
+        text: `⚠️ ثبت پیام کانال انجام نشد: ${(error as Error).message}`,
+      });
+    }
     return;
   }
 
@@ -1126,10 +1205,11 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
         baleChatId: chatId,
         title: post.chat.title ?? `کانال ${chatId}`,
         username: post.chat.username ?? null,
+        platform: "bale",
       });
       await deps.bale.sendMessage({
         chatId,
-        text: `✅ کانال «${bound.title}» به‌عنوان کانال اینباکس تحلیلی متصل شد. از الان پیام‌های فورواردشده (متن، عکس، ویس، فایل) خودکار خوانده و دسته‌بندی می‌شوند.`,
+        text: `✅ گروه/کانال «${bound.title}» به‌عنوان اینباکس تحلیلی بله متصل شد. از الان پیام‌های فورواردشده (متن، عکس، ویس، فایل) خودکار خوانده و دسته‌بندی می‌شوند.`,
       });
     } catch (error) {
       await deps.bale.sendMessage({ chatId, text: `❌ ${(error as Error).message}` });
@@ -1137,7 +1217,7 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
     return;
   }
 
-  const inbox = await getInboxChannelByChatId(deps.db, chatId);
+  const inbox = await getInboxChannelByChatId(deps.db, chatId, "bale");
   if (!inbox) return;
 
   const ctx: WorkspaceCtx = { db: deps.db, organizationId: inbox.organizationId, userId: inbox.linkedBy };
@@ -1199,35 +1279,18 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
     publishedAt: new Date(),
   });
 
-  if (ingested.duplicate || extracted.kind === "noise") return;
-
-  const isSignal = extracted.kind === "signal_buy" || extracted.kind === "signal_sell";
-  const hasOverlap = ingested.overlappingHoldings.length > 0;
-  if (!isSignal && !hasOverlap) return;
-
-  const links = await listWorkspaceBaleLinks(deps.db, inbox.organizationId);
-  if (links.length === 0) return;
-
-  const branches = isSignal
-    ? await deps.db.select().from(portfolioBranch).where(eq(portfolioBranch.organizationId, inbox.organizationId)).limit(4)
-    : [];
-  const keyboard: BaleInlineKeyboard | undefined =
-    branches.length > 0 && ingested.item.primarySymbol
-      ? {
-          inline_keyboard: branches.map((b) => [
-            { text: `🌿 افزودن به شاخه «${b.name}»`, callback_data: `bradd:${b.id}:${ingested.item.id}` },
-          ]),
-        }
-      : undefined;
-
-  const header = hasOverlap
-    ? `🔔 تلاقی با سبد شما (${ingested.overlappingHoldings.join("، ")}) — ${ITEM_KIND_LABELS[extracted.kind]}`
-    : `📡 ${ITEM_KIND_LABELS[extracted.kind]} جدید — ${ingested.item.primarySymbol ?? ""}`;
-  const text = `${header}\nمنبع: ${ingested.sourceName}\n${extracted.summary}`;
-
-  for (const memberLink of links) {
-    await deps.bale.sendMessage({ chatId: memberLink.baleChatId, text, replyMarkup: keyboard });
-  }
+  await notifyChannelSignalOnBale({
+    db: deps.db,
+    bale: deps.bale,
+    organizationId: inbox.organizationId,
+    itemId: ingested.item.id,
+    kind: extracted.kind,
+    primarySymbol: ingested.item.primarySymbol,
+    summary: extracted.summary,
+    sourceName: ingested.sourceName,
+    overlappingHoldings: ingested.overlappingHoldings,
+    duplicate: ingested.duplicate,
+  });
 }
 
 /** Routes a single Bale Update (message, channel_post, or callback_query). */

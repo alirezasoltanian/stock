@@ -417,4 +417,37 @@ describe("Bale bot router", () => {
     expect(replyButtons.some((b) => b.callback_data === "cmd:menu")).toBe(true);
     expect(replyButtons.some((b) => b.callback_data === "cmd:new")).toBe(true);
   });
+
+  it("supports /save in Bale PV as a direct fallback to ingest channel posts without a group", async () => {
+    const bale = makeMockBale();
+    const deps: BaleHandlerDeps = {
+      db: ctx.db,
+      bale: bale.client,
+      sources,
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      runAssistant: async () => ({ text: "", proposals: [], memorySuggestions: [] }),
+      understandAudio: async () => "",
+      extractSignal: async () => ({
+        kind: "analysis",
+        symbols: ["فولاد"],
+        primarySymbol: "فولاد",
+        entryPriceRial: null,
+        targetPriceRial: null,
+        stopLossRial: null,
+        summary: "تحلیل اضطراری از پی‌وی بله",
+      }),
+    };
+
+    await handleBaleUpdate(deps, {
+      update_id: 24,
+      message: {
+        message_id: 500,
+        from: { id: 777 },
+        chat: { id: 777 },
+        text: "/save گزارش تولید فولاد عالی بود\n@emergency_channel",
+      },
+    });
+    expect(bale.sent.at(-1)?.text).toMatch(/✅ در فید کانال‌ها ثبت شد/);
+    expect(bale.sent.at(-1)?.text).toContain("@emergency_channel");
+  });
 });

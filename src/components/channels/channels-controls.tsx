@@ -45,7 +45,7 @@ export function InboxBindBar({
   channels,
   editable,
 }: {
-  channels: { id: string; title: string; baleChatId: string }[];
+  channels: { id: string; title: string; baleChatId: string; platform: "bale" | "telegram" }[];
   editable: boolean;
 }) {
   const router = useRouter();
@@ -75,10 +75,13 @@ export function InboxBindBar({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {channels.length === 0 ? (
-            <Badge variant="outline">کانال اینباکس متصل نیست</Badge>
+            <Badge variant="outline">اینباکس متصل نیست</Badge>
           ) : (
             channels.map((ch) => (
               <div key={ch.id} className="flex items-center gap-1 rounded-md border px-2 py-1 text-xs">
+                <Badge variant={ch.platform === "telegram" ? "default" : "outline"}>
+                  {ch.platform === "telegram" ? "تلگرام" : "بله"}
+                </Badge>
                 <Badge variant="secondary">{ch.title}</Badge>
                 {editable && (
                   <Button
@@ -104,15 +107,17 @@ export function InboxBindBar({
         </div>
         {editable && (
           <Button type="button" size="sm" variant="outline" disabled={pending} onClick={issue}>
-            <KeyRoundIcon /> ساخت کد اتصال کانال اینباکس بله
+            <KeyRoundIcon /> ساخت کد اتصال اینباکس (تلگرام / بله)
           </Button>
         )}
       </div>
 
       {code && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 p-3 text-sm">
-          <div>
-            <p className="text-xs text-muted-foreground">بات را در کانال خصوصی خود در بله ادمین کنید و این دستور را داخل کانال بفرستید:</p>
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">
+              در <strong>تلگرام</strong> بات را ادمین کانال خصوصی کنید (یا مستقیم در پی‌وی بات) و دستور زیر را بفرستید. برای مسیر پشتیبان در <strong>بله</strong>، بات را مدیر یک <strong>گروه خصوصی</strong> کنید و همین دستور را آنجا بفرستید:
+            </p>
             <code className="font-mono text-base font-semibold" dir="ltr">
               /bind {code}
             </code>
