@@ -90,7 +90,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Target workspace could not be resolved. Set CHANNEL_INGEST_ORG_ID." }, { status: 400 });
   }
 
-  let media: { bytes: Uint8Array; mediaType: string } | undefined;
+  let media: { bytes: Uint8Array; mediaType: string; fileName?: string } | undefined;
   let uploadMedia: (() => Promise<{ key: string }>) | undefined;
   let mediaType: string | null = null;
 
@@ -108,7 +108,7 @@ export async function POST(request: Request) {
     });
     mediaType = parsed.data.media.mediaType;
     if (mediaType.startsWith("image/") || mediaType === "application/pdf" || mediaType.startsWith("audio/")) {
-      media = { bytes, mediaType };
+      media = { bytes, mediaType, fileName: attachment.fileName };
     }
   }
 
@@ -159,6 +159,8 @@ export async function POST(request: Request) {
       sourceName: ingested.sourceName,
       overlappingHoldings: ingested.overlappingHoldings,
       duplicate: ingested.duplicate,
+      appBaseUrl: process.env.BETTER_AUTH_URL,
+      postUrl: ingested.item.postUrl,
     });
   }
 

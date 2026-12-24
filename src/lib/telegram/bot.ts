@@ -21,8 +21,9 @@ export type TelegramHandlerDeps = {
   telegram: TelegramClient;
   bale?: BaleClient;
   sources: MarketSources;
+  appBaseUrl?: string;
   storagePut?: (input: { workspaceId: string; fileName: string; contentType: string; body: Uint8Array }) => Promise<{ key: string }>;
-  extractSignal?: (input: { text?: string; media?: { bytes: Uint8Array; mediaType: string } }) => Promise<ExtractedChannelSignal>;
+  extractSignal?: (input: { text?: string; media?: { bytes: Uint8Array; mediaType: string; fileName?: string } }) => Promise<ExtractedChannelSignal>;
 };
 
 export type TelegramExtractedOrigin = {
@@ -151,7 +152,7 @@ async function downloadSupportedMedia(
   organizationId: string,
   post: TelegramMessage,
 ): Promise<{
-  media?: { bytes: Uint8Array; mediaType: string };
+  media?: { bytes: Uint8Array; mediaType: string; fileName?: string };
   uploadMedia?: () => Promise<{ key: string }>;
   mediaType: string | null;
 }> {
@@ -165,7 +166,7 @@ async function downloadSupportedMedia(
       mediaType: "image/jpeg",
     });
     return {
-      media: { bytes: file.bytes, mediaType: file.mediaType },
+      media: { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName },
       uploadMedia: () => storagePut({ workspaceId: organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes }),
       mediaType: file.mediaType,
     };
@@ -177,7 +178,7 @@ async function downloadSupportedMedia(
       mediaType: audio.mime_type ?? "audio/ogg",
     });
     return {
-      media: { bytes: file.bytes, mediaType: file.mediaType },
+      media: { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName },
       uploadMedia: () => storagePut({ workspaceId: organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes }),
       mediaType: file.mediaType,
     };
@@ -191,7 +192,7 @@ async function downloadSupportedMedia(
     const isReadable =
       file.mediaType.startsWith("image/") || file.mediaType === "application/pdf" || file.mediaType.startsWith("audio/");
     return {
-      ...(isReadable ? { media: { bytes: file.bytes, mediaType: file.mediaType } } : {}),
+      ...(isReadable ? { media: { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName } } : {}),
       uploadMedia: () => storagePut({ workspaceId: organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes }),
       mediaType: file.mediaType,
     };
@@ -304,6 +305,8 @@ export async function handleTelegramUpdate(deps: TelegramHandlerDeps, update: Te
       sourceName: ingested.sourceName,
       overlappingHoldings: ingested.overlappingHoldings,
       duplicate: ingested.duplicate,
+      appBaseUrl: deps.appBaseUrl,
+      postUrl: ingested.item.postUrl,
     });
   }
 

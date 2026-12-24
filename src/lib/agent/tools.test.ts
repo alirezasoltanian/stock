@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { instrument, organization } from "@/db/schema";
+import { ingestChannelItem } from "@/lib/channels/service";
 import { createPersonalRule } from "@/lib/journal/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { upsertSkill } from "@/lib/skills/service";
@@ -238,6 +239,98 @@ describe("assistant tools", () => {
       name: "quick-codal",
       contextMode: "inline",
       instructions: "اول codal_search را صدا بزن.",
+    });
+  });
+
+  it("exposes attachment flags in channel_feed and reads full post text + PDF attachment via read_channel_post", async () => {
+    const ingested = await ingestChannelItem(ws(), sources, {
+      dedupeKey: "tg:-1001:29",
+      source: { externalKey: "tg:-1001", name: "سبدگردان شمس", origin: "telegram_copy", username: "shamspmco" },
+      kind: "analysis",
+      symbols: ["بکهنوج", "ونیرو"],
+      primarySymbol: "بکهنوج",
+      summary: "بررسی مصوبه هیئت وزیران درباره نیروگاه‌ها",
+      rawText: "متن کامل کپشن پست درباره ماده ۲ و ۳ مصوبه",
+      mediaFileKey: "org/2026/12/attachment-621.pdf",
+      mediaType: "application/pdf",
+      publishedAt: new Date(),
+    });
+
+    const readFile = vi.fn(async () => new Uint8Array([37, 80, 68, 70]));
+    const readAttachment = vi.fn(async () => "ماده ۲: تسویه بدهی ارزی نیروگاه‌های سیکل ترکیبی با بازپرداخت ۷۰ درصد درآمد.");
+    const tools = buildTools(ws(), sources, {}, { readFile, readAttachment });
+
+    expect(tools.read_channel_post.deferLoading).toBeUndefined();
+
+    const feed = await run(tools.channel_feed, {});
+    expect(feed.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: ingested.item.id,
+          hasAttachment: true,
+          attachmentType: "application/pdf",
+          attachmentExpired: false,
+          hasRawText: true,
+        }),
+      ]),
+    );
+
+    const detail = await run(tools.read_channel_post, { question: "جزئیات ماده ۲ چیست؟" });
+    expect(readFile).toHaveBeenCalledWith("org/2026/12/attachment-621.pdf");
+    expect(readAttachment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mediaType: "application/pdf",
+        fileName: "attachment-621.pdf",
+        question: "جزئیات ماده ۲ چیست؟",
+      }),
+    );
+    expect(detail).toMatchObject({
+      id: ingested.item.id,
+      source: "سبدگردان شمس",
+      rawText: "متن کامل کپشن پست درباره ماده ۲ و ۳ مصوبه",
+      hasAttachment: true,
+      attachmentType: "application/pdf",
+      attachmentContent: expect.stringContaining("ماده ۲"),
+      attachmentNote: null,
+    });
+
+    const expired = await ingestChannelItem(ws(), sources, {
+      dedupeKey: "tg:-1001:30",
+      source: { externalKey: "tg:-1001", name: "سبدگردان شمس", origin: "telegram_copy", username: "shamspmco" },
+      kind: "news",
+      symbols: ["فولاد"],
+      primarySymbol: "فولاد",
+      summary: "خبر دارای پیوست منقضی‌شده",
+      rawText: "متن خبر",
+      mediaFileKey: null,
+      mediaType: "application/pdf",
+      publishedAt: new Date(Date.now() - 60_000),
+    });
+    const expiredDetail = await run(tools.read_channel_post, { postId: expired.item.id });
+    expect(expiredDetail).toMatchObject({
+      id: expired.item.id,
+      hasAttachment: false,
+      attachmentExpired: true,
+      attachmentContent: null,
+      attachmentNote: expect.stringContaining("مهلت نگهداری"),
+    });
+
+    // Can also find a post from an earlier day (outside today's cursor window) by symbol
+    const yesterdayPost = await ingestChannelItem(ws(), sources, {
+      dedupeKey: "tg:-1001:15",
+      source: { externalKey: "tg:-1001", name: "سبدگردان شمس", origin: "telegram_copy", username: "shamspmco" },
+      kind: "analysis",
+      symbols: ["ثمسکن", "وساخت"],
+      primarySymbol: "ثمسکن",
+      summary: "تحلیل P/NAV گروه ساختمانی",
+      rawText: "متن کامل تحلیل ثمسکن با نسبت P/NAV پایین و اثر مثبت بر ارزندگی",
+      publishedAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+    });
+    const bySymbol = await run(tools.read_channel_post, { symbol: "ثمسکن" });
+    expect(bySymbol).toMatchObject({
+      id: yesterdayPost.item.id,
+      primarySymbol: "ثمسکن",
+      rawText: expect.stringContaining("اثر مثبت"),
     });
   });
 });

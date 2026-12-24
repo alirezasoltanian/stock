@@ -21,7 +21,7 @@ import {
   makeDedupeKey,
   updateContextCursor,
 } from "@/lib/channels/service";
-import { forModel } from "@/lib/chat/attachments";
+import { forModel, isInlineModelType } from "@/lib/chat/attachments";
 import {
   createConversation,
   getConversation,
@@ -54,6 +54,7 @@ import {
   type BaleMessage,
   type BaleUpdate,
 } from "./client";
+import { formatMarkdownForBale } from "./format";
 import { getLinkByBaleUser, redeemLinkCode, setActiveConversation } from "./link";
 import { understandBaleAudio } from "./media";
 
@@ -77,7 +78,7 @@ export type BaleHandlerDeps = {
   streamEditIntervalMs?: number;
   storagePut?: (input: { workspaceId: string; fileName: string; contentType: string; body: Uint8Array }) => Promise<{ key: string }>;
   understandAudio?: (bytes: Uint8Array, mediaType: string, caption?: string) => Promise<string>;
-  extractSignal?: (input: { text?: string; media?: { bytes: Uint8Array; mediaType: string } }) => Promise<ExtractedChannelSignal>;
+  extractSignal?: (input: { text?: string; media?: { bytes: Uint8Array; mediaType: string; fileName?: string } }) => Promise<ExtractedChannelSignal>;
   runAssistant?: (input: {
     ctx: WorkspaceCtx;
     conversationId?: string;
@@ -110,6 +111,7 @@ const TOOL_STATUS_LABELS: Record<string, string> = {
   confirm_memory: "🧠 در حال به‌روزرسانی حافظه...",
   codal_search: "📰 در حال جستجو در اطلاعیه‌های کدال...",
   channel_feed: "📡 در حال خواندن فید کانال‌ها...",
+  read_channel_post: "📄 در حال خواندن متن کامل و پیوست پست کانال...",
   channel_scorecard: "🏆 در حال بررسی کارنامهٔ کانال‌ها...",
   load_skill: "🧩 در حال بارگذاری اسکیل...",
   tool_search: "🔎 در حال پیدا کردن ابزار مناسب...",
@@ -290,7 +292,9 @@ export async function runLiveBaleAssistant(
 
     for (const step of steps) {
       for (const toolResult of step.toolResults) {
-        if (toolResult.toolName === "channel_feed") channelSources.push(...feedSources(toolResult.output));
+        if (toolResult.toolName === "channel_feed" || toolResult.toolName === "read_channel_post") {
+          channelSources.push(...feedSources(toolResult.output));
+        }
         const output = toolResult.output as Record<string, unknown> | null | undefined;
         if (!output || typeof output !== "object") continue;
         if (
@@ -860,25 +864,25 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
     }
     const storagePut = deps.storagePut ?? ((file) => fileStorage().put(file));
     const extractor = deps.extractSignal ?? extractChannelSignal;
-    let media: { bytes: Uint8Array; mediaType: string } | undefined;
+    let media: { bytes: Uint8Array; mediaType: string; fileName?: string } | undefined;
     let uploadMedia: (() => Promise<{ key: string }>) | undefined;
     let mediaType: string | null = null;
     try {
       if (savePhoto) {
         const file = await deps.bale.downloadFile(savePhoto.file_id, { fileName: "channel-photo.jpg", mediaType: "image/jpeg" });
         uploadMedia = () => storagePut({ workspaceId: link.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-        media = { bytes: file.bytes, mediaType: file.mediaType };
+        media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
         mediaType = file.mediaType;
       } else if (saveAudio) {
         const file = await deps.bale.downloadFile(saveAudio.file_id, { fileName: "channel-voice.ogg", mediaType: saveAudio.mime_type ?? "audio/ogg" });
         uploadMedia = () => storagePut({ workspaceId: link.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-        media = { bytes: file.bytes, mediaType: file.mediaType };
+        media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
         mediaType = file.mediaType;
       } else if (message.document) {
         const file = await deps.bale.downloadFile(message.document.file_id, { fileName: message.document.file_name, mediaType: message.document.mime_type });
         uploadMedia = () => storagePut({ workspaceId: link.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
         if (file.mediaType.startsWith("image/") || file.mediaType === "application/pdf" || file.mediaType.startsWith("audio/")) {
-          media = { bytes: file.bytes, mediaType: file.mediaType };
+          media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
         }
         mediaType = file.mediaType;
       }
@@ -1113,7 +1117,7 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
         userText = rawText ? `${rawText}\n\n[پیام صوتی]: ${understood}` : understood;
         await live.updateStatus("🧠 پیام صوتی شنیده شد؛ در حال آماده‌سازی پاسخ...");
       } else {
-        if (file.mediaType.startsWith("image/")) {
+        if (isInlineModelType(file.mediaType)) {
           inlineImages.set(url, `data:${file.mediaType};base64,${Buffer.from(file.bytes).toString("base64")}`);
         }
         if (!userText) userText = "این فایل را بخوان.";
@@ -1141,19 +1145,29 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
     }
 
     if (!userText && parts.length === 0) return;
-    if (userText) parts.push({ type: "text", text: userText });
+    const replyText = (message.reply_to_message?.text ?? message.reply_to_message?.caption ?? "").trim();
+    const replyPrefix = replyText
+      ? `[در پاسخ به پیام قبلی]:\n${replyText.length > 1500 ? `${replyText.slice(0, 1500)}…` : replyText}\n\n`
+      : "";
+    const titleSourceText = userText;
+    if (userText || replyPrefix) {
+      parts.push({ type: "text", text: `${replyPrefix}${userText}`.trim() });
+    }
 
     const userMessage: UIMessage = { id: crypto.randomUUID(), role: "user", parts };
     let history: UIMessage[] = [];
     if (conversationId) {
       history = await loadMessages(memberCtx, conversationId);
     } else {
-      const provisionalTitle = provisionalTitleFrom(userMessage) ?? "گفتگوی تازه";
+      const titleMsg: UIMessage = titleSourceText
+        ? { id: userMessage.id, role: "user", parts: [{ type: "text", text: titleSourceText }] }
+        : userMessage;
+      const provisionalTitle = provisionalTitleFrom(titleMsg) ?? "گفتگوی تازه";
       const created = await createConversation(memberCtx, "bale", { title: provisionalTitle });
       conversationId = created.id;
       await setActiveConversation(deps.db, link.id, conversationId);
       const newConversationId = conversationId;
-      void generateConversationTitle(userMessage).then((aiTitle) => {
+      void generateConversationTitle(titleMsg).then((aiTitle) => {
         if (aiTitle && aiTitle !== provisionalTitle) {
           return updateConversationTitle(memberCtx, newConversationId, aiTitle).catch(() => {});
         }
@@ -1186,7 +1200,8 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
       base && reply.proposals.length > 0
         ? `\n\n${reply.proposals.map((p) => `🔗 بازبینی در وب: ${base}${p.link}`).join("\n")}`
         : "";
-    await live.finish(`${baleCitations(reply.text, reply.channelSources ?? [], base)}${proposalLinks}`, buildActionKeyboard(reply, deps.appBaseUrl));
+    const formatted = formatMarkdownForBale(baleCitations(reply.text, reply.channelSources ?? [], base), base);
+    await live.finish(`${formatted}${proposalLinks}`, buildActionKeyboard(reply, deps.appBaseUrl));
   } catch (error) {
     console.error("[bale] assistant turn failed:", (error as Error).message);
     await live.fail("⚠️ دستیار نتوانست پاسخ بدهد. لطفاً دوباره امتحان کنید.");
@@ -1224,7 +1239,7 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
   const storagePut = deps.storagePut ?? ((file) => fileStorage().put(file));
   const extractor = deps.extractSignal ?? extractChannelSignal;
 
-  let media: { bytes: Uint8Array; mediaType: string } | undefined;
+  let media: { bytes: Uint8Array; mediaType: string; fileName?: string } | undefined;
   let uploadMedia: (() => Promise<{ key: string }>) | undefined;
   let mediaType: string | null = null;
 
@@ -1233,18 +1248,18 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
   if (photo) {
     const file = await deps.bale.downloadFile(photo.file_id, { fileName: "channel-photo.jpg", mediaType: "image/jpeg" });
     uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-    media = { bytes: file.bytes, mediaType: file.mediaType };
+    media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
     mediaType = file.mediaType;
   } else if (audio) {
     const file = await deps.bale.downloadFile(audio.file_id, { fileName: "channel-voice.ogg", mediaType: audio.mime_type ?? "audio/ogg" });
     uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-    media = { bytes: file.bytes, mediaType: file.mediaType };
+    media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
     mediaType = file.mediaType;
   } else if (post.document) {
     const file = await deps.bale.downloadFile(post.document.file_id, { fileName: post.document.file_name, mediaType: post.document.mime_type });
     uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
     if (file.mediaType.startsWith("image/") || file.mediaType === "application/pdf" || file.mediaType.startsWith("audio/")) {
-      media = { bytes: file.bytes, mediaType: file.mediaType };
+      media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
     }
     mediaType = file.mediaType;
   }
@@ -1290,6 +1305,8 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
     sourceName: ingested.sourceName,
     overlappingHoldings: ingested.overlappingHoldings,
     duplicate: ingested.duplicate,
+    appBaseUrl: deps.appBaseUrl,
+    postUrl: ingested.item.postUrl,
   });
 }
 

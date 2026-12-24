@@ -8,7 +8,7 @@ import { askUserName, askUserResult } from "@/lib/agent/ask-user";
 import { navigationCommand } from "@/lib/agent/navigation-command";
 import { resolveActiveAiConfig } from "@/lib/ai/providers";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
-import { fileKeyOf, forModel, storeAttachments } from "@/lib/chat/attachments";
+import { fileKeyOf, forModel, isInlineModelType, storeAttachments } from "@/lib/chat/attachments";
 import {
   createConversation,
   findConversationAccess,
@@ -166,7 +166,7 @@ export async function POST(request: Request) {
         : saved.parts;
       const inline = new Map<string, string>();
       for (const part of parts) {
-        if (part.type !== "file" || !part.mediaType.startsWith("image/")) continue;
+        if (part.type !== "file" || !isInlineModelType(part.mediaType)) continue;
         const key = fileKeyOf(part);
         if (!key?.startsWith(`${ctx.organizationId}/`)) continue;
         const bytes = await fileStorage().read(key);

@@ -3,14 +3,17 @@ import type { UIMessage } from "ai";
 import type { FileStorage } from "@/lib/storage";
 
 export const VISION_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/avif"] as const;
+export const PDF_MIME_TYPE = "application/pdf";
 export const EXCEL_MIME_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-export const ACCEPTED_CHAT_MIME_TYPES = [...VISION_IMAGE_TYPES, EXCEL_MIME_TYPE] as const;
+export const INLINE_MODEL_MIME_TYPES = [...VISION_IMAGE_TYPES, PDF_MIME_TYPE] as const;
+export const ACCEPTED_CHAT_MIME_TYPES = [...VISION_IMAGE_TYPES, PDF_MIME_TYPE, EXCEL_MIME_TYPE] as const;
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
 export const FILE_ROUTE = "/api/files/";
 
 const VISION_SET = new Set<string>(VISION_IMAGE_TYPES);
+const INLINE_MODEL_SET = new Set<string>(INLINE_MODEL_MIME_TYPES);
 const ACCEPTED_SET = new Set<string>(ACCEPTED_CHAT_MIME_TYPES);
 
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -18,6 +21,7 @@ const MIME_EXTENSIONS: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/webp": "webp",
   "image/avif": "avif",
+  [PDF_MIME_TYPE]: "pdf",
   [EXCEL_MIME_TYPE]: "xlsx",
 };
 
@@ -27,6 +31,10 @@ type Read = (key: string) => Promise<Uint8Array>;
 
 export function isVisionImageType(mediaType: string): boolean {
   return VISION_SET.has(mediaType.toLowerCase());
+}
+
+export function isInlineModelType(mediaType: string): boolean {
+  return INLINE_MODEL_SET.has(mediaType.toLowerCase());
 }
 
 export function isAcceptedAttachmentType(mediaType: string): boolean {
@@ -121,7 +129,7 @@ export async function storeAttachments(
 
     const mediaType = typeof part.mediaType === "string" ? part.mediaType.toLowerCase() : "";
     if (!isAcceptedAttachmentType(mediaType)) {
-      throw new Error("فقط تصویر (png، jpg، webp، avif) و اکسل (xlsx) پذیرفته می‌شود.");
+      throw new Error("فقط تصویر (png، jpg، webp، avif)، فایل PDF و اکسل (xlsx) پذیرفته می‌شود.");
     }
 
     const filename = normalizeAttachmentFilename(part.filename, mediaType);
@@ -133,7 +141,7 @@ export async function storeAttachments(
       }
       const stored = await put({ fileName: filename, contentType: mediaType, body });
       const url = `${FILE_ROUTE}${stored.key}`;
-      if (isVisionImageType(mediaType)) inline.set(url, part.url);
+      if (isInlineModelType(mediaType)) inline.set(url, part.url);
       parts.push({ type: "file", mediaType, filename, url });
       continue;
     }
@@ -144,7 +152,7 @@ export async function storeAttachments(
     }
 
     const canonicalUrl = `${FILE_ROUTE}${key}`;
-    if (isVisionImageType(mediaType) && options?.read) {
+    if (isInlineModelType(mediaType) && options?.read) {
       const bytes = await options.read(key);
       inline.set(canonicalUrl, `data:${mediaType};base64,${Buffer.from(bytes).toString("base64")}`);
     }
@@ -161,7 +169,7 @@ export function fileKeyOf(part: FilePart) {
 
 /**
  * What the model sees: every file becomes a note with its storage key (so tools can use it),
- * and this turn's vision images are passed directly as image file parts.
+ * and this turn's images and PDFs are passed directly as file parts.
  */
 export function forModel(messages: UIMessage[], inline: Map<string, string>): UIMessage[] {
   return messages.map((message) => {
@@ -175,7 +183,7 @@ export function forModel(messages: UIMessage[], inline: Map<string, string>): UI
       const key = fileKeyOf(part);
       notes.push({ type: "text", text: `[پیوست: ${part.filename ?? "file"} — fileKey: ${key ?? "?"}]` });
       const data = inline.get(part.url);
-      if (data && isVisionImageType(part.mediaType)) {
+      if (data && isInlineModelType(part.mediaType)) {
         parts.push({ type: "file", mediaType: part.mediaType, filename: part.filename, url: data });
       }
     }

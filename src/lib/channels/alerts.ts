@@ -18,6 +18,8 @@ export type ChannelSignalAlertInput = {
   sourceName: string;
   overlappingHoldings: string[];
   duplicate: boolean;
+  appBaseUrl?: string;
+  postUrl?: string | null;
 };
 
 /** Sends an instant Bale PV alert when an ingested channel item is a buy/sell signal or overlaps current holdings. */
@@ -48,10 +50,16 @@ export async function notifyChannelSignalOnBale(input: ChannelSignalAlertInput):
         }
       : undefined;
 
+  const base = input.appBaseUrl?.replace(/\/+$/, "");
+  const linkLine = base
+    ? `🔗 ${base}/channels/posts/${input.itemId}`
+    : input.postUrl
+      ? `🔗 ${input.postUrl}`
+      : "";
   const header = hasOverlap
     ? `🔔 تلاقی با سبد شما (${input.overlappingHoldings.join("، ")}) — ${ITEM_KIND_LABELS[input.kind]}`
     : `📡 ${ITEM_KIND_LABELS[input.kind]} جدید — ${input.primarySymbol ?? ""}`;
-  const text = `${header}\nمنبع: ${input.sourceName}\n${input.summary}`;
+  const text = [header, `منبع: ${input.sourceName}`, input.summary, linkLine].filter(Boolean).join("\n");
 
   let sent = 0;
   for (const link of links) {

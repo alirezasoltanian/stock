@@ -44,7 +44,7 @@ export async function POST(request: Request) {
 
   const mediaType = file.type.toLowerCase();
   if (!isAcceptedAttachmentType(mediaType)) {
-    return NextResponse.json({ error: "فقط تصویر (png، jpg، webp، avif) و اکسل (xlsx) پذیرفته می‌شود." }, { status: 400 });
+    return NextResponse.json({ error: "فقط تصویر (png، jpg، webp، avif)، فایل PDF و اکسل (xlsx) پذیرفته می‌شود." }, { status: 400 });
   }
 
   if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {

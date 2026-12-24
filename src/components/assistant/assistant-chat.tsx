@@ -56,6 +56,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
   normalizeAttachmentFilename,
+  PDF_MIME_TYPE,
 } from "@/lib/chat/attachments";
 
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -97,6 +98,7 @@ const TOOL_TITLES: Record<string, string> = {
   codal_search: "جستجو در کدال",
   load_skill: "بارگذاری اسکیل",
   channel_feed: "خواندن فید کانال‌ها",
+  read_channel_post: "خواندن متن و پیوست پست کانال",
   channel_scorecard: "کارنامهٔ کانال‌ها و شاخه‌ها",
   instrument_quote: "قیمت نماد",
   instrument_history: "تاریخچه‌ی قیمت",
@@ -438,7 +440,9 @@ type ComposerAttachment = {
 
 function resolveMimeType(file: File): string {
   if (file.type) return file.type.toLowerCase();
-  if (file.name.toLowerCase().endsWith(".xlsx")) return EXCEL_MIME_TYPE;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith(".xlsx")) return EXCEL_MIME_TYPE;
+  if (lower.endsWith(".pdf")) return PDF_MIME_TYPE;
   return "";
 }
 
@@ -594,7 +598,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
     for (const file of batch) {
       const mediaType = resolveMimeType(file);
       if (!isAcceptedAttachmentType(mediaType)) {
-        toast.error("فقط تصویر (PNG، JPG، WebP، AVIF) و اکسل (XLSX) پذیرفته می‌شود.");
+        toast.error("فقط تصویر (PNG، JPG، WebP، AVIF)، فایل PDF و اکسل (XLSX) پذیرفته می‌شود.");
         continue;
       }
       if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {
@@ -941,7 +945,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
           ref={fileInput}
           type="file"
           multiple
-          accept="image/png,image/jpeg,image/webp,image/avif,.xlsx"
+          accept="image/png,image/jpeg,image/webp,image/avif,.pdf,.xlsx"
           className="hidden"
           tabIndex={-1}
           onChange={(event) => {

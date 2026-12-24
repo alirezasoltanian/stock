@@ -390,6 +390,52 @@ export async function listActiveChannelItems(ctx: WorkspaceCtx, now = new Date()
   );
 }
 
+/** Loads one workspace-scoped channel item with its source name for detailed inspection (full text & attachment). */
+export async function getChannelItemById(ctx: WorkspaceCtx, itemId: string) {
+  const [row] = await ctx.db
+    .select({
+      item: channelItem,
+      sourceName: signalSource.name,
+    })
+    .from(channelItem)
+    .leftJoin(signalSource, and(eq(signalSource.id, channelItem.sourceId), eq(signalSource.organizationId, ctx.organizationId)))
+    .where(and(eq(channelItem.id, itemId), eq(channelItem.organizationId, ctx.organizationId)))
+    .limit(1);
+  if (!row) return null;
+  return { ...row.item, sourceName: row.sourceName ?? "منبع نامشخص" };
+}
+
+/** Finds the most recent non-noise channel item mentioning a symbol, regardless of the active /today cursor window. */
+export async function findLatestChannelItemBySymbol(ctx: WorkspaceCtx, symbol: string) {
+  const target = normalizeFa(symbol);
+  if (!target) return null;
+  const rows = await ctx.db
+    .select({
+      item: channelItem,
+      sourceName: signalSource.name,
+    })
+    .from(channelItem)
+    .leftJoin(signalSource, and(eq(signalSource.id, channelItem.sourceId), eq(signalSource.organizationId, ctx.organizationId)))
+    .where(and(eq(channelItem.organizationId, ctx.organizationId), ne(channelItem.kind, "noise")))
+    .orderBy(desc(channelItem.publishedAt))
+    .limit(120);
+
+  const exact = rows.find(
+    ({ item }) =>
+      (item.primarySymbol && normalizeFa(item.primarySymbol) === target) ||
+      item.symbols.some((s) => normalizeFa(s) === target),
+  );
+  const partial =
+    exact ??
+    rows.find(
+      ({ item }) =>
+        (item.primarySymbol && normalizeFa(item.primarySymbol).includes(target)) ||
+        item.symbols.some((s) => normalizeFa(s).includes(target)),
+    );
+  if (!partial) return null;
+  return { ...partial.item, sourceName: partial.sourceName ?? "منبع نامشخص" };
+}
+
 function serializeBasePositions(positions: BaseBranchPosition[]) {
   return positions.map((p) => ({
     insCode: p.insCode,

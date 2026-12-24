@@ -36,6 +36,7 @@ export const MCP_READ_TOOL_NAMES = new Set([
   "fee_estimate",
   "codal_search",
   "channel_feed",
+  "read_channel_post",
   "channel_scorecard",
   "load_skill",
 ]);

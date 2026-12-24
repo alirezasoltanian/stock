@@ -8,7 +8,7 @@ import { and, desc, eq, gte } from "drizzle-orm";
 import { z } from "zod";
 
 import { indexDaily, instrument } from "@/db/schema";
-import { modelFor } from "@/lib/ai/models";
+import { modelFromConfig, type AiProviderRuntimeConfig } from "@/lib/ai/models";
 import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
 import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
@@ -26,7 +26,15 @@ import {
 import { getFundPoolOverview, listFundPools } from "@/lib/capital/fund-service";
 import { capitalSourcesOverview } from "@/lib/capital/overview";
 import { findCapitalSourceByName, listCapitalSources } from "@/lib/capital/service";
-import { channelsDashboard, getContextCursor, listActiveChannelItems, listInboxChannels } from "@/lib/channels/service";
+import { readChannelAttachment } from "@/lib/channels/extract";
+import {
+  channelsDashboard,
+  findLatestChannelItemBySymbol,
+  getChannelItemById,
+  getContextCursor,
+  listActiveChannelItems,
+  listInboxChannels,
+} from "@/lib/channels/service";
 import { cashMovePayload, tradeImportPayload } from "@/lib/import/payload";
 import { fetchCodalLetters } from "@/lib/market/codal";
 import { ensureInstrument, refreshQuotes } from "@/lib/market/service";
@@ -55,7 +63,28 @@ async function resolveOrThrow(sources: MarketSources, symbol: string) {
   return match;
 }
 
-export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools: Record<string, Tool> = {}) {
+export type BuildToolsDeps = {
+  aiConfig?: AiProviderRuntimeConfig | null;
+  readFile?: (key: string) => Promise<Uint8Array>;
+  readAttachment?: typeof readChannelAttachment;
+};
+
+const MAX_READABLE_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+function isReadableChannelMedia(mediaType: string | null | undefined): boolean {
+  if (!mediaType) return false;
+  const lower = mediaType.toLowerCase();
+  return lower === "application/pdf" || lower.startsWith("image/") || lower.startsWith("audio/");
+}
+
+export function buildTools(
+  ctx: WorkspaceCtx,
+  sources: MarketSources,
+  extraTools: Record<string, Tool> = {},
+  deps: BuildToolsDeps = {},
+) {
+  const readStoredFile = deps.readFile ?? ((key: string) => fileStorage().read(key));
+  const readAttachment = deps.readAttachment ?? readChannelAttachment;
   const baseTools = {
     portfolio_overview: tool({
       description:
@@ -972,7 +1001,7 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
 
     channel_feed: tool({
       description:
-        "Returns the list of connected Bale inbox groups/channels plus structured market analyses and signals ingested within the member's active context window (/today, /cut, /window, /focus).",
+        "Returns the list of connected Bale/Telegram inbox groups/channels plus structured market analyses and signals ingested within the member's active context window (/today, /cut, /window, /focus). Each item includes a short summary and attachment flags (hasAttachment, attachmentType). Call read_channel_post to inspect a post's full original text or read its attached PDF/image/audio file.",
       deferLoading: true,
       inputSchema: z.object({}),
       execute: async () => {
@@ -1000,11 +1029,108 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
             primarySymbol: item.primarySymbol,
             symbols: item.symbols,
             summary: item.summary,
+            hasRawText: Boolean(item.rawText.trim()),
+            hasAttachment: Boolean(item.mediaFileKey),
+            attachmentType: item.mediaType ?? null,
+            attachmentExpired: Boolean(item.mediaType && !item.mediaFileKey),
             entryPriceRial: str(item.entryPriceRial),
             targetPriceRial: str(item.targetPriceRial),
             stopLossRial: str(item.stopLossRial),
             publishedAt: item.publishedAt.toISOString(),
           })),
+        };
+      },
+    }),
+
+    read_channel_post: tool({
+      description:
+        "Reads the full original text AND any attached file (PDF document, chart image, or voice/audio) of a channel post from the inbox feed. Use this whenever the member asks about details, direction (positive/negative/neutral), articles/clauses, tables, numbers, an overlap alert (تلاقی با سبد), or an attached file (فایل ضمیمه / پیوست / PDF) of a channel post. Pass postId (preferred), or symbol to find the latest post for a ticker even outside today's window, or omit both for the latest active post.",
+      inputSchema: z.object({
+        postId: z
+          .uuid()
+          .optional()
+          .describe("Channel post id from channel_feed or a /channels/posts/<id> link"),
+        symbol: z
+          .string()
+          .trim()
+          .min(1)
+          .max(60)
+          .optional()
+          .describe("Optional Persian ticker (e.g. ثمسکن or بکهنوج) to find the latest post mentioning it, even from earlier days"),
+        question: z
+          .string()
+          .trim()
+          .max(500)
+          .optional()
+          .describe("Optional specific question or aspect to focus on while reading the attached file"),
+      }),
+      execute: async ({ postId, symbol, question }) => {
+        const item = postId
+          ? await getChannelItemById(ctx, postId)
+          : symbol
+            ? await findLatestChannelItemBySymbol(ctx, symbol)
+            : (await listActiveChannelItems(ctx))[0] ?? null;
+        if (!item) {
+          return {
+            error: postId
+              ? "پست کانال با این شناسه پیدا نشد."
+              : symbol
+                ? `پستی مرتبط با نماد «${symbol}» در فید کانال‌ها پیدا نشد.`
+                : "در بازهٔ فعال فید کانال‌ها پستی ثبت نشده است.",
+          };
+        }
+
+        let attachmentContent: string | null = null;
+        let attachmentNote: string | null = null;
+
+        if (item.mediaFileKey) {
+          if (!item.mediaFileKey.startsWith(`${ctx.organizationId}/`)) {
+            attachmentNote = "فایل پیوست متعلق به این فضای کاری نیست.";
+          } else if (!isReadableChannelMedia(item.mediaType)) {
+            attachmentNote = `فرمت فایل پیوست (${item.mediaType ?? "نامشخص"}) برای خواندن مستقیم پشتیبانی نمی‌شود.`;
+          } else {
+            try {
+              const bytes = await readStoredFile(item.mediaFileKey);
+              if (bytes.byteLength === 0 || bytes.byteLength > MAX_READABLE_ATTACHMENT_BYTES) {
+                attachmentNote = "فایل پیوست خالی است یا حجم آن بیش از حد مجاز (۱۵ مگابایت) است.";
+              } else {
+                const fileName = item.mediaFileKey.split("/").pop();
+                attachmentContent = await readAttachment({
+                  bytes,
+                  mediaType: item.mediaType!,
+                  fileName,
+                  caption: item.rawText || undefined,
+                  question,
+                  aiConfig: deps.aiConfig,
+                });
+              }
+            } catch {
+              attachmentNote = "فایل پیوست این پست قابل خواندن نبود یا دیگر در فضای ذخیره‌سازی موجود نیست.";
+            }
+          }
+        } else if (item.mediaType) {
+          attachmentNote = "مهلت نگهداری فایل پیوست این پست تمام شده است و فقط متن و خلاصهٔ آن در دسترس است.";
+        }
+
+        return {
+          id: item.id,
+          source: item.sourceName,
+          citation: `[منبع](/channels/posts/${item.id})`,
+          postUrl: item.postUrl ?? item.inboxUrl,
+          kind: item.kind,
+          primarySymbol: item.primarySymbol,
+          symbols: item.symbols,
+          summary: item.summary,
+          rawText: item.rawText || null,
+          hasAttachment: Boolean(item.mediaFileKey),
+          attachmentType: item.mediaType ?? null,
+          attachmentExpired: Boolean(item.mediaType && !item.mediaFileKey),
+          attachmentContent,
+          attachmentNote,
+          entryPriceRial: str(item.entryPriceRial),
+          targetPriceRial: str(item.targetPriceRial),
+          stopLossRial: str(item.stopLossRial),
+          publishedAt: item.publishedAt.toISOString(),
         };
       },
     }),
@@ -1068,7 +1194,7 @@ export function buildTools(ctx: WorkspaceCtx, sources: MarketSources, extraTools
           if (allowedSet.size === 0 || allowedSet.has(toolName)) scopedTools[toolName] = t;
         }
         const { text } = await generateText({
-          model: modelFor(skill.modelRole ?? "agent"),
+          model: modelFromConfig(skill.modelRole ?? "agent", deps.aiConfig),
           system: `تو در حال اجرای مستقل اسکیل «${skill.name}» برای دستیار بورس هستی. فقط از ابزارهای مجاز استفاده کن و هیچ عددی از حافظه نگو.\n\n${skill.body}`,
           prompt: skillArgs?.trim() || `اسکیل «${skill.name}» را اجرا کن و خروجی ساختاریافتهٔ فارسی بده.`,
           tools: scopedTools,

@@ -124,4 +124,19 @@ describe("chat attachments", () => {
       "[پیوست: p.png — fileKey: org/2026/11/abc-p.png]",
     ]);
   });
+
+  it("accepts PDF attachments and passes current-turn PDFs inline to the model", async () => {
+    const pdf = "data:application/pdf;base64,JVBERi0xLjQ=";
+    const earlier = user("u0", [{ type: "file", mediaType: "application/pdf", filename: "old.pdf", url: "/api/files/org/1/old.pdf" }]);
+    const { message: current, inline } = await storeAttachments(
+      user("u1", [{ type: "file", mediaType: "application/pdf", filename: "decree.pdf", url: pdf }]),
+      fakePut,
+    );
+    const [old, now] = forModel([earlier, current], inline);
+
+    expect(old.parts).toEqual([{ type: "text", text: "[پیوست: old.pdf — fileKey: org/1/old.pdf]" }]);
+    expect(now.parts.filter((part) => part.type === "file")).toEqual([
+      { type: "file", mediaType: "application/pdf", filename: "decree.pdf", url: pdf },
+    ]);
+  });
 });

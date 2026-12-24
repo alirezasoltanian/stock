@@ -117,18 +117,32 @@ const TELEGRAM_API_BASE = "https://api.telegram.org";
 const MAX_MESSAGE_CHARS = 3900;
 export const MAX_TELEGRAM_FILE_BYTES = 15 * 1024 * 1024;
 
-function inferMediaType(filePath: string, hint?: string): string {
-  if (hint && hint !== "application/octet-stream") return hint;
+const GENERIC_BINARY_TYPES = new Set(["", "application/octet-stream", "binary/octet-stream", "application/x-unknown"]);
+
+function normalizeMimeHint(hint?: string | null): string | null {
+  if (!hint) return null;
+  const base = hint.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (GENERIC_BINARY_TYPES.has(base)) return null;
+  if (base === "application/x-pdf") return "application/pdf";
+  return base;
+}
+
+export function inferMediaType(filePath: string, ...hints: Array<string | null | undefined>): string {
+  for (const hint of hints) {
+    const clean = normalizeMimeHint(hint);
+    if (clean) return clean;
+  }
   const lower = filePath.toLowerCase();
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".png")) return "image/png";
   if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".avif")) return "image/avif";
   if (lower.endsWith(".ogg") || lower.endsWith(".oga") || lower.endsWith(".opus")) return "audio/ogg";
   if (lower.endsWith(".mp3")) return "audio/mpeg";
   if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/mp4";
   if (lower.endsWith(".wav")) return "audio/wav";
   if (lower.endsWith(".pdf")) return "application/pdf";
-  return hint || "application/octet-stream";
+  return "application/octet-stream";
 }
 
 /** Builds an isolated undici ProxyAgent exclusively for Telegram traffic without touching global proxy env vars. */
@@ -216,7 +230,7 @@ export function createTelegramClient(
         throw new Error("Telegram file exceeds maximum allowed size.");
       }
       const fileName = hint?.fileName || info.file_path.split("/").at(-1) || "telegram-attachment";
-      const mediaType = inferMediaType(fileName, hint?.mediaType ?? res.headers.get("content-type") ?? undefined);
+      const mediaType = inferMediaType(fileName, hint?.mediaType, res.headers.get("content-type"));
       return { bytes, fileName, mediaType };
     },
 

@@ -11,8 +11,10 @@ import { createTradeImportProposal, getProposal } from "@/lib/proposals/service"
 import { createTestDb } from "@/test/db";
 
 import { handleBaleUpdate, type BaleHandlerDeps } from "./bot";
-import type { BaleClient, BaleInlineKeyboard } from "./client";
+import { inferMediaType, type BaleClient, type BaleInlineKeyboard } from "./client";
+import { formatMarkdownForBale } from "./format";
 import { createLinkCode, redeemLinkCode } from "./link";
+import { understandBaleAudio } from "./media";
 
 const FOLAD = "46348559193224090";
 
@@ -449,5 +451,142 @@ describe("Bale bot router", () => {
     });
     expect(bale.sent.at(-1)?.text).toMatch(/✅ در فید کانال‌ها ثبت شد/);
     expect(bale.sent.at(-1)?.text).toContain("@emergency_channel");
+  });
+
+  it("inlines PDF documents sent in Bale PV, infers PDF MIME from generic hints, and formats Markdown bold for Bale", async () => {
+    expect(inferMediaType("_پیوست نامه_621_.pdf", "application/octet-stream; charset=binary")).toBe("application/pdf");
+    expect(inferMediaType("doc.pdf", "binary/octet-stream", "application/x-pdf")).toBe("application/pdf");
+
+    expect(
+      formatMarkdownForBale(
+        "### تحلیل\n- **بکهنوج**\n- **ونیرو**\n`keep **code**`\n[کدال](https://codal.ir)\n[صفحهٔ کانال‌ها](/channels)",
+        "https://stock.solop.ir",
+      ),
+    ).toBe(
+      "*تحلیل*\n- *بکهنوج*\n- *ونیرو*\n`keep **code**`\nکدال (https://codal.ir)\nصفحهٔ کانال‌ها (https://stock.solop.ir/channels)",
+    );
+
+    expect(
+      formatMarkdownForBale(
+        "| نماد اصلی | نمادهای مرتبط | خلاصه |\n|---|---|---|\n| سبزوا | سبزوا، تاصیکو | پیشنهاد زیر نظر گرفتن |\n| ثمسکن | ثمسکن، وساخت | تحلیل P/NAV |",
+      ),
+    ).toBe(
+      "• *سبزوا* — نمادهای مرتبط: سبزوا، تاصیکو · خلاصه: پیشنهاد زیر نظر گرفتن\n• *ثمسکن* — نمادهای مرتبط: ثمسکن، وساخت · خلاصه: تحلیل P/NAV",
+    );
+    expect(formatMarkdownForBale("باز کن [صفحهٔ کانال‌ها](/channels)")).toBe("باز کن صفحهٔ کانال‌ها");
+
+    const bale = makeMockBale();
+    bale.client.downloadFile = async () => ({
+      bytes: new Uint8Array([37, 80, 68, 70]),
+      fileName: "decree.pdf",
+      mediaType: "application/pdf",
+    });
+    const runAssistant = vi.fn<NonNullable<BaleHandlerDeps["runAssistant"]>>(async () => ({
+      text: "دو نماد:\n- **بکهنوج**\n- **ونیرو**",
+      proposals: [],
+      memorySuggestions: [],
+    }));
+    const deps: BaleHandlerDeps = {
+      db: ctx.db,
+      bale: bale.client,
+      sources,
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      runAssistant,
+      understandAudio: async () => "",
+    };
+
+    await handleBaleUpdate(deps, {
+      update_id: 25,
+      message: {
+        message_id: 501,
+        from: { id: 777 },
+        chat: { id: 777 },
+        caption: "این فایل را بخوان",
+        document: { file_id: "pdf-1", file_name: "decree.pdf", mime_type: "application/pdf" },
+      },
+    });
+
+    expect(runAssistant).toHaveBeenCalledTimes(1);
+    const callArg = runAssistant.mock.calls[0][0];
+    expect(callArg.inlineImages.size).toBe(1);
+    expect([...callArg.inlineImages.values()][0]).toMatch(/^data:application\/pdf;base64,/);
+    expect(bale.editedTexts.at(-1)?.text).toBe("دو نماد:\n- *بکهنوج*\n- *ونیرو*");
+  });
+
+  it("includes reply_to_message context when replying to a Bale alert and handles audio/ogg voice messages without crashing", async () => {
+    const bale = makeMockBale();
+    const runAssistant = vi.fn<NonNullable<BaleHandlerDeps["runAssistant"]>>(async () => ({
+      text: "تحلیل ثمسکن مثبت است.",
+      proposals: [],
+      memorySuggestions: [],
+    }));
+    const deps: BaleHandlerDeps = {
+      db: ctx.db,
+      bale: bale.client,
+      sources,
+      appBaseUrl: "https://stock.solop.ir",
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      runAssistant,
+      understandAudio: async () => "",
+    };
+
+    await handleBaleUpdate(deps, {
+      update_id: 26,
+      message: {
+        message_id: 510,
+        from: { id: 777 },
+        chat: { id: 777 },
+        text: "براساس این تلاقی به نفعش هست یا به ضرر؟",
+        reply_to_message: {
+          message_id: 499,
+          chat: { id: 777 },
+          text: "🔔 تلاقی با سبد شما (ثمسکن) — تحلیل\nمنبع: Hossein Rezaei\n🔗 https://stock.solop.ir/channels/posts/a94e4d7d-0388-43fa-9c18-c71ca952e9b3",
+        },
+      },
+    });
+
+    const lastUserMsg = runAssistant.mock.calls[0]?.[0].transcript.at(-1);
+    const textPart = lastUserMsg?.parts.find((p) => p.type === "text");
+    expect(textPart && "text" in textPart ? textPart.text : "").toContain("🔔 تلاقی با سبد شما (ثمسکن)");
+    expect(textPart && "text" in textPart ? textPart.text : "").toContain("براساس این تلاقی به نفعش هست یا به ضرر؟");
+
+    const aiConfig = {
+      name: "test-gw",
+      baseURL: "https://gw.test/v1",
+      apiKey: "secret",
+      models: { agent: "a", vision: "gemini-flash", light: "l" },
+    };
+
+    // 1. Transcription endpoint path for audio/ogg
+    const transcribeFetch = vi.fn<typeof fetch>(async (url) => {
+      expect(String(url)).toBe("https://gw.test/v1/audio/transcriptions");
+      return new Response(JSON.stringify({ text: "وضعیت ثمسکن چطوره؟" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const transcribed = await understandBaleAudio(new Uint8Array([79, 103, 103, 83]), "audio/ogg", undefined, {
+      aiConfig,
+      fetchFn: transcribeFetch,
+      transcriptionModel: "whisper-1",
+    });
+    expect(transcribed).toBe("وضعیت ثمسکن چطوره؟");
+
+    // 2. Direct multimodal chat/completions fallback for audio/ogg when MODEL_TRANSCRIPTION is unset
+    const chatFetch = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe("https://gw.test/v1/chat/completions");
+      const parsed = JSON.parse(String(init?.body)) as { messages: Array<{ content: unknown }> };
+      expect(JSON.stringify(parsed.messages)).toContain('"format":"ogg"');
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "تحلیل ثمسکن رو بگو" } }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const understood = await understandBaleAudio(new Uint8Array([79, 103, 103, 83]), "audio/ogg; codecs=opus", undefined, {
+      aiConfig,
+      fetchFn: chatFetch,
+      transcriptionModel: "",
+    });
+    expect(understood).toBe("تحلیل ثمسکن رو بگو");
   });
 });

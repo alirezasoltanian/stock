@@ -16,4 +16,24 @@ it("keeps a working internal permalink and rejects invented links", () => {
   );
   expect([...messageSources({ id: "answer", role: "assistant", metadata: { channelSources },
     parts: [{ type: "text", text }] }).cited]).toEqual([id]);
+
+  // Single-post output from read_channel_post is also recognized as a valid citation source
+  expect(feedSources({ id, source: "بازار", postUrl })).toEqual([{ id, source: "بازار", postUrl }]);
+  expect([
+    ...messageSources({
+      id: "answer-2",
+      role: "assistant",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolName: "read_channel_post",
+          toolCallId: "tc-1",
+          state: "output-available",
+          input: { postId: id },
+          output: { id, source: "بازار", postUrl },
+        },
+        { type: "text", text },
+      ],
+    }).cited,
+  ]).toEqual([id]);
 });

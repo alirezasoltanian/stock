@@ -55,7 +55,7 @@ async function main() {
     try {
       const telegram = createTelegramClient(telegramToken, { proxyUrl: telegramProxyUrl });
       telegramLoop = startTelegramPolling(
-        { db, telegram, bale, sources: liveSources },
+        { db, telegram, bale, sources: liveSources, appBaseUrl: process.env.BETTER_AUTH_URL },
         botAbort.signal,
         { proxyLabel: safeProxyLabel(telegramProxyUrl) },
       );
