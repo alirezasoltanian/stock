@@ -8,6 +8,7 @@ import { DefaultChatTransport, lastAssistantMessageIsCompleteWithToolCalls, type
 import {
   ArrowUpIcon,
   BrainIcon,
+  ClockIcon,
   CopyIcon,
   FileSpreadsheetIcon,
   ImageIcon,
@@ -49,6 +50,15 @@ import { createTokenInputController, type TokenInputValue } from "@/components/u
 import { appActionName, appActionResult, type AppActionResult, type RunAppAction } from "@/lib/agent/app-actions";
 import { askUserInput, askUserName, askUserResult, extractAskUserResult, type AskUserResult } from "@/lib/agent/ask-user";
 import { extractDirectivesFromValue, type ChatDirectives } from "@/lib/chat/directives";
+import {
+  canAutoFlushQueue,
+  enqueueMessage,
+  prependQueuedMessage,
+  removeQueuedMessage,
+  takeNextQueuedMessage,
+  type QueuedAttachment,
+  type QueuedMessage,
+} from "@/lib/chat/queue";
 import {
   EXCEL_MIME_TYPE,
   isAcceptedAttachmentType,
@@ -465,6 +475,9 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
   const [composer] = useState(createTokenInputController);
   const [composerValue, setComposerValue] = useState<TokenInputValue>([]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage<TokenInputValue>[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [turnAborted, setTurnAborted] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const editInput = useRef<HTMLTextAreaElement>(null);
@@ -472,13 +485,25 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
   const formRef = useRef<HTMLFormElement>(null);
   const turn = useRef<AbortController | null>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
+  const queuedCountRef = useRef(0);
+  const flushingIdRef = useRef<string | null>(null);
+  const awaitingTurnStartRef = useRef(false);
   const objectUrlsRef = useRef(new Set<string>());
-  const lastDraftRef = useRef<{ value: TokenInputValue; attachments: ComposerAttachment[] } | null>(null);
+  const lastDraftRef = useRef<{
+    text: string;
+    directives?: ChatDirectives;
+    value: TokenInputValue;
+    attachments: ComposerAttachment[];
+  } | null>(null);
   const run = useAppActions();
 
   useEffect(() => {
     attachmentsRef.current = attachments;
   }, [attachments]);
+
+  useEffect(() => {
+    queuedCountRef.current = queuedMessages.length;
+  }, [queuedMessages.length]);
 
   useEffect(() => {
     const urls = objectUrlsRef.current;
@@ -548,10 +573,40 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
       lastDraftRef.current = null;
     },
     onError: () => {
+      awaitingTurnStartRef.current = false;
+      if (queuedCountRef.current > 0) setQueuePaused(true);
       const draft = lastDraftRef.current;
       if (!draft) return;
       lastDraftRef.current = null;
-      if (!composer.getLabel().trim() && draft.value.length > 0) {
+      const hasDraftContent = draft.value.length > 0 || draft.attachments.length > 0;
+      if (!hasDraftContent) return;
+
+      const composerHasContent = composer.getLabel().trim().length > 0 || attachmentsRef.current.length > 0;
+      if (composerHasContent) {
+        const restoredAttachments: QueuedAttachment[] = draft.attachments
+          .filter((item): item is ComposerAttachment & { url: string } => item.status === "done" && typeof item.url === "string")
+          .map((item) => ({
+            id: item.id,
+            url: item.url,
+            filename: item.filename,
+            mediaType: item.mediaType,
+          }));
+        if (draft.text || restoredAttachments.length > 0) {
+          setQueuedMessages((current) =>
+            prependQueuedMessage(current, {
+              id: crypto.randomUUID(),
+              text: draft.text,
+              directives: draft.directives,
+              draftValue: draft.value,
+              attachments: restoredAttachments,
+            }),
+          );
+          setQueuePaused(true);
+        }
+        return;
+      }
+
+      if (draft.value.length > 0) {
         composer.setValue(draft.value);
         setComposerValue(draft.value);
       }
@@ -567,6 +622,35 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
   const busy = status === "submitted" || status === "streaming";
   const tail = messages.at(-1);
   const latest = tail?.role === "assistant" ? tail.parts.at(-1) : undefined;
+  const hasPendingAppAction =
+    tail?.role === "assistant" &&
+    tail.parts.some(
+      (part) =>
+        isToolPart(part) &&
+        toolName(part) === appActionName &&
+        (part.state === "input-available" || part.state === "input-streaming"),
+    );
+  const hasPendingAskUser =
+    tail?.role === "assistant" &&
+    tail.parts.some(
+      (part) =>
+        isToolPart(part) &&
+        toolName(part) === askUserName &&
+        (part.state === "input-available" || part.state === "input-streaming"),
+    );
+  const hasPendingClientTool = hasPendingAppAction || hasPendingAskUser;
+  const willAutoContinue =
+    !turnAborted &&
+    tail?.role === "assistant" &&
+    tail.parts.some(
+      (part) =>
+        isToolPart(part) &&
+        (toolName(part) === appActionName || toolName(part) === askUserName) &&
+        part.state === "output-available",
+    ) &&
+    lastAssistantMessageIsCompleteWithToolCalls({ messages });
+  const shouldQueue = busy || hasPendingAppAction || willAutoContinue;
+  const isQueuePaused = queuePaused && queuedMessages.length > 0;
   const waiting = status === "submitted" || (busy && (!latest || latest.type === "step-start" ||
     ("state" in latest && (latest.state === "output-available" || latest.state === "output-error"))));
   const uploadingCount = attachments.filter((item) => item.status === "uploading").length;
@@ -725,12 +809,14 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
 
   const retry = () => {
     if (!lastUser || busy || editing) return;
+    setTurnAborted(false);
     turn.current = new AbortController();
     void regenerate({ messageId: lastUser.id, body: { replay: "retry" } });
   };
 
   const submitEdit = (message: UIMessage) => {
     if (busy || editing?.id !== message.id || !editing.text.trim()) return;
+    setTurnAborted(false);
     turn.current = new AbortController();
     void sendMessage({
       messageId: message.id,
@@ -739,26 +825,142 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
     setEditing(null);
   };
 
+  const dispatchMessage = useCallback(
+    (payload: {
+      text: string;
+      directives?: ChatDirectives;
+      draftValue: TokenInputValue;
+      attachments: QueuedAttachment[];
+    }) => {
+      const fileParts: FileUIPart[] = payload.attachments.map((item) => ({
+        type: "file",
+        url: item.url,
+        mediaType: item.mediaType,
+        filename: item.filename,
+      }));
+      lastDraftRef.current = {
+        text: payload.text,
+        directives: payload.directives,
+        value: payload.draftValue,
+        attachments: payload.attachments.map((item) => ({ ...item, status: "done" as const })),
+      };
+      setTurnAborted(false);
+      turn.current = new AbortController();
+      const requestOptions = payload.directives ? { body: { directives: payload.directives } } : undefined;
+      const pending = payload.text
+        ? sendMessage({ text: payload.text, files: fileParts.length > 0 ? fileParts : undefined }, requestOptions)
+        : sendMessage({ files: fileParts }, requestOptions);
+      void pending.catch(() => {
+        awaitingTurnStartRef.current = false;
+      });
+    },
+    [sendMessage],
+  );
+
+  useEffect(() => {
+    if (status !== "ready") {
+      awaitingTurnStartRef.current = false;
+    }
+  }, [status]);
+
+  useEffect(() => {
+    if (
+      !canAutoFlushQueue({
+        status,
+        hasError: Boolean(error),
+        editing: Boolean(editing),
+        paused: isQueuePaused,
+        hasPendingClientTool,
+        willAutoContinue,
+        awaitingTurnStart: awaitingTurnStartRef.current,
+        queueLength: queuedMessages.length,
+      })
+    ) {
+      return;
+    }
+    const { next } = takeNextQueuedMessage(queuedMessages);
+    if (!next || flushingIdRef.current === next.id) return;
+    flushingIdRef.current = next.id;
+    awaitingTurnStartRef.current = true;
+    setQueuedMessages((current) => removeQueuedMessage(current, next.id));
+    dispatchMessage(next);
+  }, [
+    status,
+    error,
+    editing,
+    isQueuePaused,
+    hasPendingClientTool,
+    willAutoContinue,
+    queuedMessages,
+    dispatchMessage,
+  ]);
+
   const sendPayload = (trimmed: string, directives?: ChatDirectives, draftValue: TokenInputValue = trimmed ? [trimmed] : []) => {
-    if (busy || editing || uploadingCount > 0 || (!trimmed && readyAttachments.length === 0)) return;
-    const fileParts: FileUIPart[] = readyAttachments.map((item) => ({
-      type: "file",
+    if (editing || uploadingCount > 0 || (!trimmed && readyAttachments.length === 0)) return;
+    const queuedAttachments: QueuedAttachment[] = readyAttachments.map((item) => ({
+      id: item.id,
       url: item.url,
-      mediaType: item.mediaType,
       filename: item.filename,
+      mediaType: item.mediaType,
     }));
-    lastDraftRef.current = { value: draftValue, attachments: readyAttachments };
-    turn.current = new AbortController();
-    const requestOptions = directives ? { body: { directives } } : undefined;
-    if (trimmed) {
-      void sendMessage({ text: trimmed, files: fileParts.length > 0 ? fileParts : undefined }, requestOptions);
+    if (shouldQueue) {
+      const item: QueuedMessage<TokenInputValue> = {
+        id: crypto.randomUUID(),
+        text: trimmed,
+        directives,
+        draftValue,
+        attachments: queuedAttachments,
+      };
+      setQueuePaused(false);
+      setQueuedMessages((current) => enqueueMessage(current, item));
     } else {
-      void sendMessage({ files: fileParts }, requestOptions);
+      awaitingTurnStartRef.current = true;
+      dispatchMessage({
+        text: trimmed,
+        directives,
+        draftValue,
+        attachments: queuedAttachments,
+      });
     }
     composer.clear();
     setComposerValue([]);
     setAttachments([]);
     if (fileInput.current) fileInput.current.value = "";
+  };
+
+  const removeQueuedItem = (itemId: string) => {
+    setQueuedMessages((current) => {
+      const next = removeQueuedMessage(current, itemId);
+      if (next.length === 0) setQueuePaused(false);
+      return next;
+    });
+  };
+
+  const editQueuedItem = (item: QueuedMessage<TokenInputValue>) => {
+    if (hasComposerContent || attachments.length > 0) {
+      toast.info("ابتدا متن فعلی ویرایشگر را خالی یا به صف اضافه کنید.");
+      return;
+    }
+    setQueuedMessages((current) => {
+      const next = removeQueuedMessage(current, item.id);
+      if (next.length === 0) setQueuePaused(false);
+      return next;
+    });
+    composer.setValue(item.draftValue);
+    setComposerValue(item.draftValue);
+    if (item.attachments.length > 0) {
+      setAttachments(item.attachments.map((att) => ({ ...att, status: "done" as const })));
+    }
+    composer.focus({ at: "end" });
+  };
+
+  const sendQueuedNow = (item: QueuedMessage<TokenInputValue>) => {
+    if (shouldQueue || editing) return;
+    flushingIdRef.current = item.id;
+    awaitingTurnStartRef.current = true;
+    setQueuePaused(false);
+    setQueuedMessages((current) => removeQueuedMessage(current, item.id));
+    dispatchMessage(item);
   };
 
   const submitTokens = (value: TokenInputValue) => {
@@ -773,6 +975,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
   };
 
   const hasComposerContent = extractDirectivesFromValue(composerValue).text.length > 0;
+  const canSubmit = !editing && uploadingCount === 0 && (hasComposerContent || readyAttachments.length > 0);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -890,6 +1093,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
                           part={part}
                           disabled={busy || index !== messages.length - 1}
                           onSubmitAnswer={(toolCallId, output) => {
+                            setTurnAborted(false);
                             turn.current = new AbortController();
                             void addToolOutput({ tool: askUserName, toolCallId, output });
                           }}
@@ -954,6 +1158,96 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
             if (selected.length > 0) void addFiles(selected);
           }}
         />
+        {queuedMessages.length > 0 && (
+          <div
+            className="mb-2 rounded-xl border border-border/80 bg-muted/40 px-2.5 py-2 text-xs"
+            aria-live="polite"
+            aria-label="صف پیام‌های آماده ارسال"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-muted-foreground">
+              <span className="flex items-center gap-1.5 font-medium">
+                <ClockIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                <span>
+                  {isQueuePaused
+                    ? `صف ارسال متوقف شد (${queuedMessages.length.toLocaleString("fa-IR")})`
+                    : hasPendingAskUser
+                      ? `در انتظار پاسخ به پرسش (${queuedMessages.length.toLocaleString("fa-IR")})`
+                      : `در صف ارسال (${queuedMessages.length.toLocaleString("fa-IR")})`}
+                </span>
+              </span>
+              {isQueuePaused && !shouldQueue && !editing && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => {
+                    const first = queuedMessages[0];
+                    if (first) sendQueuedNow(first);
+                  }}
+                >
+                  ادامه صف
+                </Button>
+              )}
+            </div>
+            <ul className="grid max-h-32 gap-1 overflow-y-auto">
+              {queuedMessages.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-start gap-2 rounded-lg bg-background/85 px-2.5 py-1.5 ring-1 ring-border/60"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    {item.text ? (
+                      <p className="line-clamp-2 whitespace-pre-wrap break-words text-foreground">{item.text}</p>
+                    ) : (
+                      <p className="text-muted-foreground">فقط پیوست</p>
+                    )}
+                    {item.attachments.length > 0 && (
+                      <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                        <PaperclipIcon aria-hidden="true" className="size-3 shrink-0" />
+                        <span>{item.attachments.length.toLocaleString("fa-IR")} پیوست</span>
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {!shouldQueue && (
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label="ارسال این پیام"
+                        title="ارسال الان"
+                        disabled={!!editing}
+                        onClick={() => sendQueuedNow(item)}
+                      >
+                        <ArrowUpIcon aria-hidden="true" />
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label="ویرایش پیام در صف"
+                      title="ویرایش"
+                      onClick={() => editQueuedItem(item)}
+                    >
+                      <PencilIcon aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label="حذف از صف"
+                      title="حذف از صف"
+                      onClick={() => removeQueuedItem(item.id)}
+                    >
+                      <XIcon aria-hidden="true" />
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <InputGroup>
           {attachments.length > 0 && (() => {
             const previewItems: LightboxImageItem[] = attachments.flatMap((item) => {
@@ -1016,8 +1310,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
           <ChatComposerInput
             controller={composer}
             anchorRef={formRef}
-            disabled={busy}
-            placeholder="بپرسید، @ برای ارجاع، / برای دستورها…"
+            placeholder={shouldQueue ? "پیام بعدی را بنویسید (در صف ارسال قرار می‌گیرد)…" : "بپرسید، @ برای ارجاع، / برای دستورها…"}
             onValueChange={setComposerValue}
             onSubmit={submitTokens}
             onPasteFiles={(files) => void addFiles(files)}
@@ -1027,7 +1320,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
               <PaperclipIcon />
             </InputGroupButton>
             <VoiceInput
-              disabled={busy}
+              disabled={!!editing}
               onTranscript={(draft) => {
                 const current = composer.getLabel();
                 composer.insert(current.trim() ? `\n${draft}` : draft, { at: "end" });
@@ -1035,12 +1328,35 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
               }}
             />
             {busy ? (
-              <InputGroupButton size="icon-sm" variant="default" className="ms-auto rounded-full" aria-label="توقف" onClick={() => {
-                turn.current?.abort();
-                void stop();
-              }}>
-                <SquareIcon />
-              </InputGroupButton>
+              <div className="ms-auto flex items-center gap-1.5">
+                <InputGroupButton
+                  size="icon-sm"
+                  variant={canSubmit ? "outline" : "default"}
+                  className="rounded-full"
+                  aria-label="توقف"
+                  title="توقف پاسخ فعلی"
+                  onClick={() => {
+                    if (queuedMessages.length > 0) setQueuePaused(true);
+                    setTurnAborted(true);
+                    turn.current?.abort();
+                    void stop();
+                  }}
+                >
+                  <SquareIcon />
+                </InputGroupButton>
+                {canSubmit && (
+                  <InputGroupButton
+                    type="submit"
+                    size="icon-sm"
+                    variant="default"
+                    className="rounded-full"
+                    aria-label="افزودن به صف ارسال"
+                    title="افزودن به صف ارسال"
+                  >
+                    <ArrowUpIcon />
+                  </InputGroupButton>
+                )}
+              </div>
             ) : (
               <InputGroupButton
                 type="submit"
@@ -1048,7 +1364,7 @@ export function AssistantChat({ id, initialMessages }: { id: string; initialMess
                 variant="default"
                 className="ms-auto rounded-full"
                 aria-label="ارسال"
-                disabled={!!editing || uploadingCount > 0 || (!hasComposerContent && readyAttachments.length === 0)}
+                disabled={!canSubmit}
               >
                 <ArrowUpIcon />
               </InputGroupButton>

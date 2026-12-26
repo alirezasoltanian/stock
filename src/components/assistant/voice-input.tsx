@@ -6,7 +6,7 @@ import { InputGroupButton } from "@/components/ui/input-group";
 
 const mimeTypes = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
 
-export function VoiceInput({ disabled, onTranscript }: { disabled: boolean; onTranscript: (text: string) => void }) {
+export function VoiceInput({ disabled = false, onTranscript }: { disabled?: boolean; onTranscript: (text: string) => void }) {
   const [status, setStatus] = useState<"idle" | "permission" | "recording" | "transcribing">("idle");
   const [error, setError] = useState("");
   const session = useRef<AbortController | null>(null);
