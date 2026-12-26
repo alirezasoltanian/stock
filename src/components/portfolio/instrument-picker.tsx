@@ -21,6 +21,7 @@ const marketLabel: Record<string, string> = {
   ifb: "فرابورس",
   ime: "بورس کالا",
   irenex: "بورس انرژی",
+  crypto: "رمزارز",
 };
 const labelOf = (item: PickedInstrument) => `${item.symbol} — ${item.name}`;
 
@@ -76,7 +77,7 @@ export function InstrumentPicker({
       itemToValue={(item) => item.insCode}
       isItemEqualToValue={(a, b) => a.insCode === b.insCode}
     >
-      <ComboboxInput placeholder="نماد یا نام شرکت…" aria-label="نماد" className={cn("w-full", className)} />
+      <ComboboxInput placeholder="نماد، نام شرکت یا رمزارز (فولاد، عیار، BTC)…" aria-label="نماد" className={cn("w-full", className)} />
       <ComboboxContent>
         {loading && (
           <div className="flex items-center justify-center gap-2 p-3 text-sm text-muted-foreground">

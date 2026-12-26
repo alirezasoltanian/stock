@@ -26,11 +26,20 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { formatNumberFa, formatToman } from "@/lib/format";
+import { formatToman } from "@/lib/format";
+import { formatQuantityFa, formatQuantityPlain, isCryptoInsCode, parseQuantity } from "@/lib/quantity";
 
 const numberInput = { inputMode: "numeric" as const, dir: "ltr" as const, className: "text-left tabular-nums" };
+const decimalInput = { inputMode: "decimal" as const, dir: "ltr" as const, className: "text-left tabular-nums" };
 
-function parseBig(raw: string) {
+function parseValue(raw: string, mode: "quantity" | "amount", insCode?: string | null) {
+  if (mode === "quantity") {
+    try {
+      return parseQuantity(raw, insCode, 0n);
+    } catch {
+      return 0n;
+    }
+  }
   const ascii = raw.replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))).replace(/[^\d]/g, "");
   return ascii ? BigInt(ascii) : 0n;
 }
@@ -57,6 +66,7 @@ export type AllocationDraftRow = {
 
 export function AllocationSplitEditor({
   mode,
+  insCode,
   totalValue,
   sources,
   symbolHolders,
@@ -66,6 +76,7 @@ export function AllocationSplitEditor({
   hint,
 }: {
   mode: "quantity" | "amount";
+  insCode?: string | null;
   totalValue: string;
   sources: AccountSourceOption[];
   symbolHolders?: SymbolHolderOption[];
@@ -84,11 +95,13 @@ export function AllocationSplitEditor({
     label: `${s.name} (نقد: ${formatToman(BigInt(s.cashRial))})`,
   }));
 
-  const totalBig = parseBig(totalValue);
-  const allocatedBig = rows.reduce((sum, r) => sum + (r.capitalSourceId ? parseBig(r.value) : 0n), 0n);
+  const isCrypto = mode === "quantity" && isCryptoInsCode(insCode);
+  const totalBig = parseValue(totalValue, mode, insCode);
+  const allocatedBig = rows.reduce((sum, r) => sum + (r.capitalSourceId ? parseValue(r.value, mode, insCode) : 0n), 0n);
   const remainingBig = totalBig > allocatedBig ? totalBig - allocatedBig : 0n;
+  const remainingText = remainingBig > 0n ? (mode === "quantity" ? formatQuantityPlain(remainingBig, insCode) : remainingBig.toString()) : "";
 
-  const addRow = (sourceId = namedSources[0]?.sourceId ?? "", value = remainingBig > 0n ? remainingBig.toString() : "") => {
+  const addRow = (sourceId = namedSources[0]?.sourceId ?? "", value = remainingText) => {
     onChange([...rows, { key: Date.now() + Math.random(), capitalSourceId: sourceId, value }]);
   };
 
@@ -123,7 +136,9 @@ export function AllocationSplitEditor({
                 className="h-7 text-xs"
                 disabled={h.isUnallocated}
                 onClick={() => {
-                  const qtyToUse = totalBig > 0n && totalBig < BigInt(h.quantity) ? totalBig.toString() : h.quantity;
+                  const holderQty = parseValue(h.quantity, "quantity", insCode);
+                  const qtyToUse =
+                    totalBig > 0n && totalBig < holderQty ? formatQuantityPlain(totalBig, insCode) : h.quantity;
                   const exists = rows.some((r) => r.capitalSourceId === h.sourceId);
                   if (exists) {
                     onChange(rows.map((r) => (r.capitalSourceId === h.sourceId ? { ...r, value: qtyToUse } : r)));
@@ -132,7 +147,7 @@ export function AllocationSplitEditor({
                   }
                 }}
               >
-                {h.name}: {formatNumberFa(BigInt(h.quantity))} سهم
+                {h.name}: {formatQuantityFa(parseValue(h.quantity, "quantity", insCode), insCode)} {isCrypto ? "واحد" : "سهم"}
               </Button>
             ))}
           </div>
@@ -163,7 +178,7 @@ export function AllocationSplitEditor({
                       cashRial: "0",
                     };
                     onSourceCreated?.(created);
-                    addRow(created.sourceId, remainingBig > 0n ? remainingBig.toString() : totalValue);
+                    addRow(created.sourceId, remainingText || totalValue);
                   }
                   setNewName("");
                   setShowNew(false);
@@ -185,11 +200,11 @@ export function AllocationSplitEditor({
             options={options}
           />
           <Input
-            aria-label={mode === "quantity" ? "تعداد سهم منبع" : "مبلغ ریالی منبع"}
-            placeholder={mode === "quantity" ? "تعداد سهم" : "مبلغ (ریال)"}
+            aria-label={mode === "quantity" ? "تعداد منبع" : "مبلغ ریالی منبع"}
+            placeholder={mode === "quantity" ? (isCrypto ? "مثلاً 0.005" : "تعداد سهم") : "مبلغ (ریال)"}
             value={row.value}
             onChange={(e) => onChange(rows.map((r) => (r.key === row.key ? { ...r, value: e.target.value } : r)))}
-            {...numberInput}
+            {...(isCrypto ? decimalInput : numberInput)}
           />
           <Button
             type="button"
@@ -206,13 +221,13 @@ export function AllocationSplitEditor({
       {rows.length > 0 && totalBig > 0n && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
           <span>
-            تخصیص‌داده‌شده: {mode === "quantity" ? `${formatNumberFa(allocatedBig)} سهم` : formatToman(allocatedBig)}
+            تخصیص‌داده‌شده: {mode === "quantity" ? `${formatQuantityFa(allocatedBig, insCode)} ${isCrypto ? "واحد" : "سهم"}` : formatToman(allocatedBig)}
           </span>
           {allocatedBig > totalBig ? (
             <span className="text-destructive">جمع تخصیص از مقدار کل بیشتر است!</span>
           ) : remainingBig > 0n ? (
             <span>
-              باقیمانده (تخصیص‌نیافته): {mode === "quantity" ? `${formatNumberFa(remainingBig)} سهم` : formatToman(remainingBig)}
+              باقیمانده (تخصیص‌نیافته): {mode === "quantity" ? `${formatQuantityFa(remainingBig, insCode)} ${isCrypto ? "واحد" : "سهم"}` : formatToman(remainingBig)}
             </span>
           ) : (
             <Badge variant="secondary">کامل تخصیص یافت</Badge>
@@ -332,8 +347,14 @@ export function TransferDialog({
                   <Input id="transfer-date" value={date} onChange={(e) => setDate(e.target.value)} {...numberInput} />
                 </Field>
                 <Field>
-                  <FieldLabel htmlFor="transfer-qty">تعداد سهم</FieldLabel>
-                  <Input id="transfer-qty" value={quantity} onChange={(e) => setQuantity(e.target.value)} {...numberInput} />
+                  <FieldLabel htmlFor="transfer-qty">{isCryptoInsCode(instrument?.insCode) ? "مقدار" : "تعداد سهم"}</FieldLabel>
+                  <Input
+                    id="transfer-qty"
+                    value={quantity}
+                    placeholder={isCryptoInsCode(instrument?.insCode) ? "مثلاً 0.005" : undefined}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    {...(isCryptoInsCode(instrument?.insCode) ? decimalInput : numberInput)}
+                  />
                 </Field>
               </div>
             </>
@@ -365,6 +386,7 @@ export function TransferDialog({
               </Field>
               <AllocationSplitEditor
                 mode={assetKind === "share" ? "quantity" : "amount"}
+                insCode={assetKind === "share" ? instrument?.insCode : null}
                 totalValue={assetKind === "share" ? quantity : amount}
                 sources={localSources}
                 symbolHolders={assetKind === "share" ? pickedHolders : undefined}
@@ -464,6 +486,7 @@ export function AllocateEntryButton({
   entryId,
   accountId,
   mode,
+  insCode,
   totalValue,
   description,
   sources,
@@ -472,6 +495,7 @@ export function AllocateEntryButton({
   entryId: string;
   accountId: string;
   mode: "quantity" | "amount";
+  insCode?: string | null;
   totalValue: string;
   description: string;
   sources: AccountSourceOption[];
@@ -500,6 +524,7 @@ export function AllocateEntryButton({
         </DialogHeader>
         <AllocationSplitEditor
           mode={mode}
+          insCode={insCode}
           totalValue={totalValue}
           sources={localSources}
           rows={rows}

@@ -14,6 +14,7 @@ import { formatNumberFa } from "@/lib/format";
 import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
 import { expireProposals } from "@/lib/proposals/service";
+import { dispatchWatches, scanWatches } from "@/lib/technical/watch-service";
 
 export type JobDefinition = {
   name: string;
@@ -31,6 +32,19 @@ async function trackedInstruments(database: Db) {
 export const backfillJobData = z.object({ insCode: z.string(), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });
 
 export const jobs: JobDefinition[] = [
+  {
+    name: "technical.support-close",
+    cron: "15 13,18 * * 6,0,1,2,3",
+    handler: async () => scanWatches(db, undefined, new Date(), Boolean(process.env.BALE_BOT_TOKEN?.trim())),
+  },
+  {
+    name: "technical.support-notify",
+    cron: "*/2 * * * *",
+    handler: async () => {
+      const token = process.env.BALE_BOT_TOKEN?.trim();
+      if (token) await dispatchWatches(db, createBaleClient(token));
+    },
+  },
   {
     name: "system.heartbeat",
     cron: "*/10 * * * *",
@@ -107,7 +121,7 @@ export const jobs: JobDefinition[] = [
   },
   {
     name: "channels.check-signals",
-    cron: "15 13 * * 6,0,1,2,3",
+    cron: "15 13,18 * * 6,0,1,2,3",
     handler: async () => {
       const triggered = await checkSignalTargetsAndStops(db, liveSources);
       if (triggered.length === 0) return;

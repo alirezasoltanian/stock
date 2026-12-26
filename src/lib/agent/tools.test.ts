@@ -256,10 +256,13 @@ describe("assistant tools", () => {
       publishedAt: new Date(),
     });
 
-    const readFile = vi.fn(async () => new Uint8Array([37, 80, 68, 70]));
-    const readAttachment = vi.fn(async () => "ماده ۲: تسویه بدهی ارزی نیروگاه‌های سیکل ترکیبی با بازپرداخت ۷۰ درصد درآمد.");
+    const readFile = vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array([37, 80, 68, 70]));
+    const readAttachment = vi.fn<() => Promise<string>>(
+      async () => "ماده ۲: تسویه بدهی ارزی نیروگاه‌های سیکل ترکیبی با بازپرداخت ۷۰ درصد درآمد.",
+    );
     const tools = buildTools(ws(), sources, {}, { readFile, readAttachment });
 
+    expect(tools.channel_feed.deferLoading).toBeUndefined();
     expect(tools.read_channel_post.deferLoading).toBeUndefined();
 
     const feed = await run(tools.channel_feed, {});
@@ -332,5 +335,70 @@ describe("assistant tools", () => {
       primarySymbol: "ثمسکن",
       rawText: expect.stringContaining("اثر مثبت"),
     });
+  });
+
+  it("finds an analyst voice post by source and mediaKind even after newer posts, and caches its transcript", async () => {
+    const voicePost = await ingestChannelItem(ws(), sources, {
+      dedupeKey: "tg:-100555:10",
+      source: { externalKey: "tg:-100555", name: "Eco finance|موسوی|", origin: "telegram_copy", username: "ecomousavi" },
+      kind: "analysis",
+      symbols: ["دجابر", "دالبر", "فملی"],
+      primarySymbol: "دجابر",
+      summary: "بررسی بنیادی ۱۰ نماد برتر واچ‌لیست",
+      rawText: "۱۰ نماد بنیادی و برتر بازار: دجابر، دالبر، فملی",
+      mediaFileKey: "org/2026/12/mousavi-voice.ogg",
+      mediaType: "audio/ogg",
+      publishedAt: new Date(Date.now() - 120_000),
+    });
+
+    // Newer image post from the exact same analyst
+    await ingestChannelItem(ws(), sources, {
+      dedupeKey: "tg:-100555:11",
+      source: { externalKey: "tg:-100555", name: "Eco finance|موسوی|", origin: "telegram_copy", username: "ecomousavi" },
+      kind: "analysis",
+      symbols: ["کالا"],
+      primarySymbol: "کالا",
+      summary: "تحلیل نمودار کالا",
+      rawText: "نمودار کالا",
+      mediaFileKey: "org/2026/12/mousavi-chart.jpg",
+      mediaType: "image/jpeg",
+      publishedAt: new Date(Date.now() - 60_000),
+    });
+
+    const readFile = vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array([79, 103, 103, 83]));
+    const readAttachment = vi.fn<() => Promise<string>>(
+      async () => "در این ویس درباره دجابر، دالبر و دبالک صحبت شده است.",
+    );
+    const tools = buildTools(ws(), sources, {}, { readFile, readAttachment });
+
+    // channel_feed filters by source + mediaKind: "audio"
+    const filteredFeed = await run(tools.channel_feed, { source: "موسوی", mediaKind: "audio" });
+    expect(filteredFeed.items).toHaveLength(1);
+    expect(filteredFeed.items).toEqual([
+      expect.objectContaining({
+        id: voicePost.item.id,
+        source: "Eco finance|موسوی|",
+        attachmentType: "audio/ogg",
+      }),
+    ]);
+
+    // First read_channel_post transcribes audio on demand and caches transcript onto rawText
+    const firstRead = await run(tools.read_channel_post, { source: "موسوی", mediaKind: "audio" });
+    expect(firstRead).toMatchObject({
+      id: voicePost.item.id,
+      attachmentContent: "در این ویس درباره دجابر، دالبر و دبالک صحبت شده است.",
+      rawText: expect.stringContaining("[متن پیوست صوتی]:"),
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readAttachment).toHaveBeenCalledTimes(1);
+
+    // Second read_channel_post uses the cached transcript directly without re-reading storage or re-transcribing
+    const secondRead = await run(tools.read_channel_post, { postId: voicePost.item.id });
+    expect(secondRead).toMatchObject({
+      id: voicePost.item.id,
+      attachmentContent: "در این ویس درباره دجابر، دالبر و دبالک صحبت شده است.",
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readAttachment).toHaveBeenCalledTimes(1);
   });
 });

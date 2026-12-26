@@ -27,6 +27,7 @@ import { resolveSymbol } from "@/lib/import/resolve";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { recordCashMove, recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
+import { formatQuantityFa, isCryptoInsCode, tradeValueRial } from "@/lib/quantity";
 
 const LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -53,14 +54,22 @@ export type ImportRow = {
  * The broker shows a value net of sale costs (at most about 1%). If quantity x close is far from it,
  * the symbol or quantity was probably misread, so the member has to confirm the row.
  */
-async function valueCheck(sources: MarketSources, insCode: string, quantity: bigint, valueRial: bigint) {
-  let closeRial: bigint;
+async function fetchLatestClose(sources: MarketSources, insCode: string): Promise<bigint | null> {
   try {
-    closeRial = (await sources.tsetmc.quote(insCode)).closeRial;
+    if (isCryptoInsCode(insCode)) {
+      if (!sources.nobitex?.quote) return null;
+      return (await sources.nobitex.quote(insCode)).closeRial;
+    }
+    return (await sources.tsetmc.quote(insCode)).closeRial;
   } catch {
     return null;
   }
-  const gross = quantity * closeRial;
+}
+
+async function valueCheck(sources: MarketSources, insCode: string, quantity: bigint, valueRial: bigint) {
+  const closeRial = await fetchLatestClose(sources, insCode);
+  if (closeRial === null) return null;
+  const gross = tradeValueRial(quantity, closeRial, insCode);
   if (gross === 0n) return null;
   const ratio = Number(valueRial) / Number(gross);
   if (ratio > 0.97 && ratio < 1.02) return null;
@@ -159,13 +168,8 @@ export type TradeImportRow = {
 
 /** Flags execution prices that look wildly off from the latest close (e.g. toman typed instead of rial). */
 async function priceCheck(sources: MarketSources, insCode: string, priceRial: bigint) {
-  let closeRial: bigint;
-  try {
-    closeRial = (await sources.tsetmc.quote(insCode)).closeRial;
-  } catch {
-    return null;
-  }
-  if (closeRial <= 0n) return null;
+  const closeRial = await fetchLatestClose(sources, insCode);
+  if (closeRial === null || closeRial <= 0n) return null;
   const ratio = Number(priceRial) / Number(closeRial);
   if (ratio >= 0.7 && ratio <= 1.35) return null;
   return `قیمت معامله (${formatNumberFa(priceRial)} ریال) با آخرین قیمت پایانی (${formatNumberFa(closeRial)} ریال) اختلاف زیادی دارد؛ ریال/تومان یا عدد را چک کنید.`;
@@ -240,7 +244,7 @@ export async function createTradeImportProposal(
   };
   const title =
     trades.length === 1
-      ? `${trades[0].side === "buy" ? "خرید" : "فروش"} ${formatNumberFa(trades[0].quantity)} ${trades[0].symbol}`
+      ? `${trades[0].side === "buy" ? "خرید" : "فروش"} ${formatQuantityFa(trades[0].quantity, trades[0].insCode)} ${trades[0].symbol}`
       : `ثبت ${formatNumberFa(trades.length)} معامله از ${input.source === "screenshot" ? "اسکرین‌شات" : "دستیار"}`;
 
   const [row] = await ctx.db
@@ -408,10 +412,10 @@ export async function createTransferProposal(
     input.transferKind === "broker_cash"
       ? `انتقال نقد ${formatToman(input.amountRial ?? 0n)} بین کارگزاری`
       : input.transferKind === "broker_share"
-        ? `تغییر کارگزار ناظر ${formatNumberFa(input.quantity ?? 0n)} ${symbol}`
+        ? `تغییر کارگزار ناظر ${formatQuantityFa(input.quantity ?? 0n, insCode)} ${symbol}`
         : input.transferKind === "source_cash"
           ? `انتقال داخلی نقد ${formatToman(input.amountRial ?? 0n)} بین منابع`
-          : `انتقال داخلی ${formatNumberFa(input.quantity ?? 0n)} ${symbol} بین منابع`;
+          : `انتقال داخلی ${formatQuantityFa(input.quantity ?? 0n, insCode)} ${symbol} بین منابع`;
 
   const [row] = await ctx.db
     .insert(proposal)

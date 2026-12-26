@@ -1,6 +1,7 @@
 import {
   BookOpenCheckIcon,
   BotIcon,
+  ChartCandlestickIcon,
   BriefcaseBusinessIcon,
   ClipboardCheckIcon,
   GitBranchIcon,
@@ -20,6 +21,7 @@ export type NavItem = {
 
 export const navItems: NavItem[] = [
   { title: "داشبورد", href: "/dashboard", icon: LayoutDashboardIcon },
+  { title: "تحلیل تکنیکال", href: "/technical", icon: ChartCandlestickIcon },
   { title: "پورتفولیوها", href: "/portfolios", icon: BriefcaseBusinessIcon },
   { title: "منابع سرمایه", href: "/sources", icon: LandmarkIcon },
   { title: "دستیار", href: "/assistant", icon: BotIcon },

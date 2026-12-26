@@ -1,4 +1,5 @@
 import { formatNumberFa } from "@/lib/format";
+import { tradeValueRial } from "@/lib/quantity";
 
 import { plannedRiskReward, tradeCapitalRisk } from "./metrics";
 
@@ -134,7 +135,7 @@ export function evaluatePersonalRules(
   candidate: TradeCandidate,
   snapshot: PortfolioSnapshot,
 ): RuleEvaluation[] {
-  const tradeValue = candidate.quantity * candidate.priceRial;
+  const tradeValue = tradeValueRial(candidate.quantity, candidate.priceRial, candidate.insCode);
   const holdingsTotal = snapshot.holdings.reduce((sum, item) => sum + item.valueRial, 0n);
   // Buying from cash keeps net worth unchanged; if cash wasn't recorded, include the new buy in the denominator.
   const projectedBase = snapshot.netWorthRial > holdingsTotal + tradeValue ? snapshot.netWorthRial : holdingsTotal + tradeValue;
@@ -281,6 +282,7 @@ export function evaluatePersonalRules(
         stopLossRial: candidate.stopLossRial,
         quantity: candidate.quantity,
         netWorthRial: snapshot.netWorthRial,
+        insCode: candidate.insCode,
       });
       if (!risk || risk.riskPercent === null) {
         evaluations.push({

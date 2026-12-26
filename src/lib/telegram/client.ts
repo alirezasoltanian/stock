@@ -223,7 +223,7 @@ export function createTelegramClient(
         throw new Error("Telegram file exceeds maximum allowed size.");
       }
       const fileUrl = `${base}/file/bot${token}/${info.file_path.replace(/^\/+/, "")}`;
-      const res = await fetchImpl(fileUrl, { signal: AbortSignal.timeout(60_000) });
+      const res = await fetchImpl(fileUrl, { signal: AbortSignal.timeout(90_000) });
       if (!res.ok) throw new Error(`Telegram file download failed (${res.status})`);
       const bytes = new Uint8Array(await res.arrayBuffer());
       if (bytes.byteLength > MAX_TELEGRAM_FILE_BYTES) {

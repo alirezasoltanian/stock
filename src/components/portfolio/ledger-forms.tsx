@@ -34,6 +34,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { InstrumentPicker, type PickedInstrument } from "./instrument-picker";
 import { useAction } from "./use-action";
 import { formatToman } from "@/lib/format";
+import { isCryptoInsCode } from "@/lib/quantity";
 
 function findSoleNamedCashSource(sources: AccountSourceOption[]) {
   const positive = sources.filter((s) => BigInt(s.cashRial) > 0n);
@@ -42,6 +43,7 @@ function findSoleNamedCashSource(sources: AccountSourceOption[]) {
 }
 
 const numberInput = { inputMode: "numeric" as const, dir: "ltr" as const, className: "text-left tabular-nums" };
+const decimalInput = { inputMode: "decimal" as const, dir: "ltr" as const, className: "text-left tabular-nums" };
 
 function DateField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
   return (
@@ -83,7 +85,13 @@ export function OpeningBalanceForm({ accountId, today }: { accountId: string; to
         {rows.map((row) => (
           <div key={row.key} className="grid gap-2 sm:grid-cols-[2fr_1fr_1fr_auto]">
             <InstrumentPicker value={row.instrument} onChange={(instrument) => update(row.key, { instrument })} />
-            <Input aria-label="تعداد" placeholder="تعداد" value={row.quantity} onChange={(event) => update(row.key, { quantity: event.target.value })} {...numberInput} />
+            <Input
+              aria-label="تعداد"
+              placeholder={isCryptoInsCode(row.instrument?.insCode) ? "مثلاً 0.005" : "تعداد"}
+              value={row.quantity}
+              onChange={(event) => update(row.key, { quantity: event.target.value })}
+              {...(isCryptoInsCode(row.instrument?.insCode) ? decimalInput : numberInput)}
+            />
             <Input
               aria-label="میانگین قیمت خرید"
               placeholder="میانگین قیمت"
@@ -180,7 +188,13 @@ export function TradeDialog({
             <DateField id="trade-date" value={date} onChange={setDate} />
             <Field>
               <FieldLabel htmlFor="trade-qty">تعداد</FieldLabel>
-              <Input id="trade-qty" value={quantity} onChange={(event) => setQuantity(event.target.value)} {...numberInput} />
+              <Input
+                id="trade-qty"
+                value={quantity}
+                placeholder={isCryptoInsCode(instrument?.insCode) ? "مثلاً 0.005" : undefined}
+                onChange={(event) => setQuantity(event.target.value)}
+                {...(isCryptoInsCode(instrument?.insCode) ? decimalInput : numberInput)}
+              />
             </Field>
             <Field>
               <FieldLabel htmlFor="trade-price">قیمت (ریال)</FieldLabel>
@@ -189,6 +203,7 @@ export function TradeDialog({
           </div>
           <AllocationSplitEditor
             mode="quantity"
+            insCode={instrument?.insCode}
             totalValue={quantity}
             sources={localSources}
             symbolHolders={pickedHolders}

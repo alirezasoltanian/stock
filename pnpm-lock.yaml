@@ -170,12 +170,18 @@ importers:
       jalaali-js:
         specifier: ^2.0.1
         version: 2.0.1
+      klinecharts:
+        specifier: ^9.8.12
+        version: 9.8.12
       lucide-react:
         specifier: ^1.72.0
         version: 1.72.0(@types/react@19.2.18)(react@19.2.8)
       next:
         specifier: 16.3.4
         version: 16.3.4(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@types/node@26.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      openalgo-charts:
+        specifier: ^2.7.5
+        version: 2.7.5
       pg-boss:
         specifier: ^12.38.2
         version: 12.38.2(@opentelemetry/api@1.10.0)
@@ -200,6 +206,12 @@ importers:
       tailwind-merge:
         specifier: ^3.6.0
         version: 3.6.0
+      technicalindicators:
+        specifier: ^3.1.0
+        version: 3.1.0
+      trading-signals:
+        specifier: ^8.4.1
+        version: 8.4.1
       tw-animate-css:
         specifier: ^1.4.0
         version: 1.4.0
@@ -1755,6 +1767,9 @@ packages:
   '@types/node@26.4.0':
     resolution: {integrity: sha512-faiGnoIrLH/V8cibOMEAZ8pMw6oXqSukl29ra4mN8GdaB2ZewzeaLj+INpV5N+Z1eKWzY+IzaIZH2EIR6YZRNQ==}
 
+  '@types/node@6.14.13':
+    resolution: {integrity: sha512-J1F0XJ/9zxlZel5ZlbeSuHW2OpabrUAqpFuC2sm2I3by8sERQ8+KCjNKUcq8QHuzpGMWiJpo9ZxeHrqrP2KzQw==}
+
   '@types/react-dom@19.2.5':
     resolution: {integrity: sha512-fMPwH9v7r/pp43yUd2/Mbiex5KouJwwR3dzHkhLREUC6764VyDsqxhAxv6OFEYR1RhjOyD1naqba8ECDBe7ZQg==}
     peerDependencies:
@@ -2809,6 +2824,10 @@ packages:
   jszip@3.10.2:
     resolution: {integrity: sha512-3l+rb15IOWtUhU0H5MFqES/T6Kh7abYwjosBey/vD6hDt8zoEffkSC5Ws5SGtgVw3gBx2NEbhTeSW1+kWkpyTQ==}
 
+  klinecharts@9.8.12:
+    resolution: {integrity: sha512-yKLWMliwwIsiQsAI8geNOkE8P6SFsvaa0leX2isgB4Y1SvM3tS6Y9pe7ZbKkiLtOE0P0W9W9wb0M2wH0xAPG7w==}
+    engines: {node: '>=0.10.0'}
+
   kysely@0.29.5:
     resolution: {integrity: sha512-ooa+eSbBNPTo3MycPEuW5jdrxQdQwdtB3LC3h43FiXQbIry5tR0C5lDG7eealK0E4D7XjrnOP5DIUg/LyjRMYQ==}
     engines: {node: '>=22.0.0'}
@@ -3275,6 +3294,10 @@ packages:
     resolution: {integrity: sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg==}
     engines: {node: '>=6'}
 
+  openalgo-charts@2.7.5:
+    resolution: {integrity: sha512-ncgxm9YEvzda1qm5Cbmtttn+xT53SGT/c485XK8YKUMLhflSQ0fVTvgom95UxEQDlY6xPsAvei03bFkVpVwj9g==}
+    engines: {node: '>=20'}
+
   os-paths@4.4.0:
     resolution: {integrity: sha512-wrAwOeXp1RRMFfQY8Sy7VaGVmPocaLwSFOYCGKSyo8qmJ+/yaafCl5BCA1IQZWqFSRBrKDYFeR9d/VyQzfH/jg==}
     engines: {node: '>= 6.0'}
@@ -3706,6 +3729,9 @@ packages:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
     engines: {node: '>=6'}
 
+  technicalindicators@3.1.0:
+    resolution: {integrity: sha512-f16mOc+Y05hNy/of+UbGxhxQQmxUztCiluhsqC5QLUYz4WowUgKde9m6nIjK1Kay0wGHigT0IkOabpp0+22UfA==}
+
   temporal-spec@1.0.1:
     resolution: {integrity: sha512-wxVoanmDeavXie1vu2JaQ3WIc3JZnWAOYFBsJyATaVsXsycKYUflGsyBmrRSnoCpZJpwPyr38VpgSUlQ8CbFxg==}
 
@@ -3734,6 +3760,9 @@ packages:
   tmp@0.2.7:
     resolution: {integrity: sha512-e0votIpp4Uo2AJYSzVHV6xCcawuiez3DzqDAbrTc3YxBkplN6e+dM13ZeIcZnDg/QpSuU2zfZ3rzwY8ukEnaXw==}
     engines: {node: '>=14.14'}
+
+  trading-signals@8.4.1:
+    resolution: {integrity: sha512-XVXaHgS92L5dKomlBai9Nic3h4TGxp762WObuKZL2eDPornanFQtzWEjc6NEJ7i2nZhYXBTjr5YCkZetvboQZQ==}
 
   traverse@0.3.10:
     resolution: {integrity: sha512-pd6fq5qmiFuPA3TpdqBCqJXlOrSdCSt0l9IZDg83Vbf4x3m/X18prEwMMVM5LXp9vGL9NxjeiDGBrTasqyngXQ==}
@@ -5184,6 +5213,8 @@ snapshots:
     dependencies:
       undici-types: 8.3.0
 
+  '@types/node@6.14.13': {}
+
   '@types/react-dom@19.2.5(@types/react@19.2.18)':
     dependencies:
       '@types/react': 19.2.18
@@ -6238,6 +6269,8 @@ snapshots:
       readable-stream: 2.3.8
       setimmediate: 1.0.5
 
+  klinecharts@9.8.12: {}
+
   kysely@0.29.5: {}
 
   lazystream@1.0.1:
@@ -6839,6 +6872,8 @@ snapshots:
     dependencies:
       mimic-fn: 2.1.0
 
+  openalgo-charts@2.7.5: {}
+
   os-paths@4.4.0: {}
 
   own-keys@1.0.2:
@@ -7390,6 +7425,10 @@ snapshots:
       inherits: 2.0.4
       readable-stream: 3.6.2
 
+  technicalindicators@3.1.0:
+    dependencies:
+      '@types/node': 6.14.13
+
   temporal-spec@1.0.1: {}
 
   throttleit@2.1.0: {}
@@ -7408,6 +7447,8 @@ snapshots:
   tinyrainbow@3.2.0: {}
 
   tmp@0.2.7: {}
+
+  trading-signals@8.4.1: {}
 
   traverse@0.3.10:
     dependencies:

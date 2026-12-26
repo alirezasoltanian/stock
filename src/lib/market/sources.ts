@@ -2,14 +2,32 @@ import { z } from "zod";
 
 import { getText } from "./http";
 import {
+  nobitexInstrumentInfo,
+  nobitexUdfSymbol,
+  parseNobitexStats,
+  parseNobitexUdfHistory,
+  searchNobitexMarkets,
+  statToDailyPrice,
+  type NobitexMarketStat,
+} from "./nobitex";
+import {
   parseClosingPrice,
   parseDailyList,
   parseIndexHistory,
   parseInstrumentInfo,
   parseSearch,
+  type DailyPrice,
+  type InstrumentInfo,
+  type SearchResult,
 } from "./tsetmc-parse";
 
 const TSETMC = "https://cdn.tsetmc.com/api";
+export const barSources = {
+  history: (code:string)=>getText(`${TSETMC}/ClosingPrice/GetClosingPriceDailyList/${code}/0`,{timeoutMs:20000}),
+  dividends:(code:string)=>getText(`${TSETMC}/ClosingPrice/GetPriceAdjustList/${code}`),
+  capital:(code:string)=>getText(`${TSETMC}/Instrument/GetInstrumentShareChange/${code}`),
+};
+const NOBITEX = "https://apiv2.nobitex.ir";
 
 /** The main TEDPIX index (شاخص کل). */
 export const TEDPIX_INS_CODE = "32097828799138957";
@@ -31,9 +49,51 @@ export function parseNobitexLastPrice(raw: string) {
   return BigInt(orderbookSchema.parse(JSON.parse(raw)).lastTradePrice);
 }
 
+const STATS_CACHE_TTL_MS = 60_000;
+let statsCache: { fetchedAt: number; markets: NobitexMarketStat[] } | null = null;
+
+async function fetchNobitexRlsStats(): Promise<NobitexMarketStat[]> {
+  const now = Date.now();
+  if (statsCache && now - statsCache.fetchedAt < STATS_CACHE_TTL_MS) return statsCache.markets;
+  const markets = parseNobitexStats(await getText(`${NOBITEX}/market/stats?dstCurrency=rls`, { timeoutMs: 10_000 }));
+  statsCache = { fetchedAt: now, markets };
+  return markets;
+}
+
 export const nobitex = {
-  usdtRial: async () => parseNobitexLastPrice(await getText("https://apiv2.nobitex.ir/v3/orderbook/USDTIRT", { timeoutMs: 8_000 })),
+  usdtRial: async () => parseNobitexLastPrice(await getText(`${NOBITEX}/v3/orderbook/USDTIRT`, { timeoutMs: 8_000 })),
+  search: async (query: string): Promise<SearchResult[]> => searchNobitexMarkets(await fetchNobitexRlsStats(), query),
+  info: async (insCode: string): Promise<InstrumentInfo> => {
+    const markets = await fetchNobitexRlsStats();
+    const exists = markets.some((m) => m.insCode === insCode);
+    if (!exists) throw new Error(`Unsupported Nobitex market ${insCode}`);
+    return nobitexInstrumentInfo(insCode);
+  },
+  quote: async (insCode: string): Promise<DailyPrice> => {
+    const markets = await fetchNobitexRlsStats();
+    const stat = markets.find((m) => m.insCode === insCode);
+    if (!stat) throw new Error(`Nobitex quote not found for ${insCode}`);
+    return statToDailyPrice(stat);
+  },
+  history: async (insCode: string, fromIso?: string): Promise<DailyPrice[]> => {
+    const to = Math.floor(Date.now() / 1000);
+    const from = fromIso ? Math.max(0, Math.floor(Date.parse(`${fromIso}T00:00:00Z`) / 1000) - 86_400) : to - 400 * 86_400;
+    const symbol = nobitexUdfSymbol(insCode);
+    return parseNobitexUdfHistory(
+      await getText(`${NOBITEX}/market/udf/history?symbol=${encodeURIComponent(symbol)}&resolution=D&from=${from}&to=${to}`, {
+        timeoutMs: 12_000,
+      }),
+    );
+  },
 };
 
-export type MarketSources = { tsetmc: typeof tsetmc; nobitex: typeof nobitex };
+export type NobitexSource = {
+  usdtRial: () => Promise<bigint>;
+  search?: (query: string) => Promise<SearchResult[]>;
+  info?: (insCode: string) => Promise<InstrumentInfo>;
+  quote?: (insCode: string) => Promise<DailyPrice>;
+  history?: (insCode: string, fromIso?: string) => Promise<DailyPrice[]>;
+};
+
+export type MarketSources = { tsetmc: typeof tsetmc; nobitex: NobitexSource };
 export const liveSources: MarketSources = { tsetmc, nobitex };

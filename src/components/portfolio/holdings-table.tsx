@@ -3,8 +3,9 @@ import { AlertTriangleIcon, ClockIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { formatJalali, formatNumberFa, formatPercent, formatRial, formatToman } from "@/lib/format";
+import { formatJalali, formatPercent, formatRial, formatToman } from "@/lib/format";
 import type { portfolioOverview } from "@/lib/portfolio/overview";
+import { formatQuantityFa } from "@/lib/quantity";
 import { cn } from "@/lib/utils";
 
 type Row = Awaited<ReturnType<typeof portfolioOverview>>["rows"][number];
@@ -18,6 +19,7 @@ const kindLabels: Record<string, string> = {
   etf_commodity: "صندوق کالایی",
   option: "اختیار معامله",
   bond: "اوراق",
+  crypto: "رمزارز",
   other: "سایر",
 };
 
@@ -36,7 +38,7 @@ function PriceFlag({ row }: { row: Row }) {
     return (
       <Tooltip>
         <TooltipTrigger render={<ClockIcon className="size-3.5 text-amber-600" aria-label="قیمت قدیمی" />} />
-        <TooltipContent>TSETMC در دسترس نبود؛ آخرین قیمت ذخیره‌شده نمایش داده می‌شود.</TooltipContent>
+        <TooltipContent>منبع قیمت در دسترس نبود؛ آخرین قیمت ذخیره‌شده نمایش داده می‌شود.</TooltipContent>
       </Tooltip>
     );
   if (!row.verified)
@@ -80,7 +82,7 @@ export function HoldingsTable({ rows }: { rows: Row[] }) {
                   {row.tradeDate && ` · ${formatJalali(row.tradeDate)}`}
                 </div>
               </TableCell>
-              <TableCell className="text-end tabular-nums">{formatNumberFa(row.quantity)}</TableCell>
+              <TableCell className="text-end tabular-nums">{formatQuantityFa(row.quantity, row.insCode)}</TableCell>
               <TableCell className="text-end tabular-nums">{formatRial(row.avgPriceRial)}</TableCell>
               <TableCell className="text-end tabular-nums text-muted-foreground">{row.breakEvenRial === null ? "—" : formatRial(row.breakEvenRial)}</TableCell>
               <TableCell className="text-end tabular-nums">{row.priceRial === null ? "—" : formatRial(row.priceRial)}</TableCell>

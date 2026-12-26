@@ -11,6 +11,7 @@ import type { LedgerProblemCode } from "@/lib/ledger/engine";
 import { ensureInstrument } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
 import { formInteger, formJalaliDate } from "@/lib/portfolio/input";
+import { insCodeSchema, parseQuantity } from "@/lib/quantity";
 import {
   LedgerRejectedError,
   createAccount,
@@ -101,7 +102,18 @@ const openingSchema = z.object({
   accountId: uuid,
   date: jalaliDate,
   cashRial: integer(),
-  positions: z.array(z.object({ insCode: z.string().regex(/^\d+$/), quantity: integer(1n), avgPriceRial: integer(1n) })),
+  positions: z.array(
+    z
+      .object({ insCode: insCodeSchema, quantity: z.string(), avgPriceRial: integer(1n) })
+      .transform((pos, ctx) => {
+        try {
+          return { ...pos, quantity: parseQuantity(pos.quantity, pos.insCode, 1n) };
+        } catch (error) {
+          ctx.addIssue({ code: "custom", message: (error as Error).message });
+          return z.NEVER;
+        }
+      }),
+  ),
 });
 
 export async function recordOpeningBalanceAction(input: z.input<typeof openingSchema>) {
@@ -116,18 +128,34 @@ export async function recordOpeningBalanceAction(input: z.input<typeof openingSc
   });
 }
 
-const tradeSchema = z.object({
-  accountId: uuid,
-  side: z.enum(["buy", "sell"]),
-  insCode: z.string().regex(/^\d+$/),
-  date: jalaliDate,
-  quantity: integer(1n),
-  priceRial: integer(1n),
-  feeRial: z.string().optional().transform((value) => (value?.trim() ? value : undefined)).pipe(integer().optional()),
-  strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
-  allocations: z.array(z.object({ capitalSourceId: uuid, quantity: integer(1n) })).default([]),
-  note: z.string().trim().max(1000).optional(),
-});
+const tradeSchema = z
+  .object({
+    accountId: uuid,
+    side: z.enum(["buy", "sell"]),
+    insCode: insCodeSchema,
+    date: jalaliDate,
+    quantity: z.string(),
+    priceRial: integer(1n),
+    feeRial: z.string().optional().transform((value) => (value?.trim() ? value : undefined)).pipe(integer().optional()),
+    strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+    allocations: z.array(z.object({ capitalSourceId: uuid, quantity: z.string() })).default([]),
+    note: z.string().trim().max(1000).optional(),
+  })
+  .transform((data, ctx) => {
+    try {
+      return {
+        ...data,
+        quantity: parseQuantity(data.quantity, data.insCode, 1n),
+        allocations: data.allocations.map((slice) => ({
+          capitalSourceId: slice.capitalSourceId,
+          quantity: parseQuantity(slice.quantity, data.insCode, 1n),
+        })),
+      };
+    } catch (error) {
+      ctx.addIssue({ code: "custom", message: (error as Error).message });
+      return z.NEVER;
+    }
+  });
 
 export async function recordTradeAction(input: z.input<typeof tradeSchema>) {
   return run(async () => {
@@ -143,7 +171,7 @@ const cashSchema = z.object({
   kind: z.enum(["deposit", "withdrawal", "dividend"]),
   date: jalaliDate,
   amountRial: integer(1n),
-  insCode: z.string().regex(/^\d+$/).optional(),
+  insCode: insCodeSchema.optional(),
   strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
   allocations: z.array(z.object({ capitalSourceId: uuid, amountRial: integer(1n) })).default([]),
   note: z.string().trim().max(1000).optional(),

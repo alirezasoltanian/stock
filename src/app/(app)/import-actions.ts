@@ -10,12 +10,14 @@ import { readScreenshot, screenshotToImport, screenshotToTrades } from "@/lib/im
 import { liveSources } from "@/lib/market/sources";
 import { LedgerRejectedError, listAccounts } from "@/lib/portfolio/service";
 import { formInteger, formJalaliDate } from "@/lib/portfolio/input";
+import { insCodeSchema, parseQuantity } from "@/lib/quantity";
 import { creditEntitlement, dismissEntitlement } from "@/lib/proposals/entitlements";
 import {
   ProposalNotPendingError,
   approveProposal,
   createOpeningImportProposal,
   createTradeImportProposal,
+  getProposal,
   rejectProposal,
   updateCashMove,
   updateOpeningImport,
@@ -111,7 +113,7 @@ const editSchema = z.object({
   proposalId: z.uuid(),
   date: formJalaliDate().optional(),
   cashRial: z.string().optional(),
-  positions: z.array(z.object({ index: z.number().int().min(0), insCode: z.string().regex(/^\d+$/).optional(), excluded: z.boolean().optional() })).optional(),
+  positions: z.array(z.object({ index: z.number().int().min(0), insCode: insCodeSchema.optional(), excluded: z.boolean().optional() })).optional(),
 });
 
 export async function editImportAction(input: z.input<typeof editSchema>): Promise<ActionResult> {
@@ -132,7 +134,7 @@ const editTradeSchema = z.object({
   trades: z.array(
     z.object({
       index: z.number().int().min(0),
-      insCode: z.string().regex(/^\d+$/).optional(),
+      insCode: insCodeSchema.optional(),
       side: z.enum(["buy", "sell"]).optional(),
       date: formJalaliDate().optional(),
       quantity: z.string().optional(),
@@ -157,32 +159,37 @@ export async function editTradeImportAction(input: z.input<typeof editTradeSchem
   try {
     const { ctx } = await workspaceCtx({ proposal: ["approve"] });
     const data = editTradeSchema.parse(input);
+    const current = await getProposal(ctx, data.proposalId);
+    const existingTrades = current.kind === "trade_import" ? current.payload.trades : [];
     await updateTradeImport(ctx, data.proposalId, {
-      trades: data.trades.map((trade) => ({
-        index: trade.index,
-        insCode: trade.insCode,
-        side: trade.side,
-        date: trade.date,
-        quantity: trade.quantity === undefined ? undefined : formInteger().parse(trade.quantity),
-        priceRial: trade.priceRial === undefined ? undefined : formInteger().parse(trade.priceRial),
-        strategyTags:
-          trade.strategyTags === undefined
-            ? undefined
-            : trade.strategyTags
-                .split(/[،,]/)
-                .map((tag) => tag.trim())
-                .filter(Boolean),
-        allocations:
-          trade.allocations === undefined
-            ? undefined
-            : trade.allocations.map((slice) => ({
-                capitalSourceId: slice.capitalSourceId ?? null,
-                sourceName: slice.sourceName ?? "",
-                quantity: formInteger(1n).parse(slice.quantity),
-              })),
-        note: trade.note,
-        excluded: trade.excluded,
-      })),
+      trades: data.trades.map((trade) => {
+        const effectiveInsCode = trade.insCode ?? existingTrades[trade.index]?.insCode ?? null;
+        return {
+          index: trade.index,
+          insCode: trade.insCode,
+          side: trade.side,
+          date: trade.date,
+          quantity: trade.quantity === undefined ? undefined : parseQuantity(trade.quantity, effectiveInsCode, 1n),
+          priceRial: trade.priceRial === undefined ? undefined : formInteger().parse(trade.priceRial),
+          strategyTags:
+            trade.strategyTags === undefined
+              ? undefined
+              : trade.strategyTags
+                  .split(/[،,]/)
+                  .map((tag) => tag.trim())
+                  .filter(Boolean),
+          allocations:
+            trade.allocations === undefined
+              ? undefined
+              : trade.allocations.map((slice) => ({
+                  capitalSourceId: slice.capitalSourceId ?? null,
+                  sourceName: slice.sourceName ?? "",
+                  quantity: parseQuantity(slice.quantity, effectiveInsCode, 1n),
+                })),
+          note: trade.note,
+          excluded: trade.excluded,
+        };
+      }),
     });
     revalidatePath(`/proposals/${data.proposalId}`);
     return { ok: true };

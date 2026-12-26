@@ -8,3 +8,5 @@ export * from "./journal-schema";
 export * from "./memory-schema";
 export * from "./portfolio-schema";
 export * from "./proposal-schema";
+export * from "./technical-schema";
+export * from "./market-bar-schema";

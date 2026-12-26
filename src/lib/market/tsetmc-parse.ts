@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { dEvenToIso, jalaliToIso } from "@/lib/dates";
 
-export type Market = "tse" | "ifb" | "ime" | "irenex";
+export type Market = "tse" | "ifb" | "ime" | "irenex" | "crypto";
 export type InstrumentKind =
   | "stock"
   | "right"
@@ -17,6 +17,7 @@ export type InstrumentKind =
   | "etf_commodity"
   | "option"
   | "bond"
+  | "crypto"
   | "other";
 
 export function normalizeFa(text: string | null | undefined) {

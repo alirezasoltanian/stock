@@ -5,6 +5,7 @@ import { isoToJalali } from "@/lib/dates";
 import { refreshQuotes, type Quote } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
+import { tradeValueRial } from "@/lib/quantity";
 
 import { listAccounts, loadEntries, type WorkspaceCtx } from "./service";
 
@@ -101,7 +102,7 @@ export async function queryLedgerHistory(ctx: WorkspaceCtx, sources: MarketSourc
       case "buy": {
         const qty = entry.quantity ?? 0n;
         const price = entry.priceRial ?? 0n;
-        const cost = qty * price + entry.feeRial;
+        const cost = tradeValueRial(qty, price, entry.insCode) + entry.feeRial;
         buysTotalRial += cost;
         if (entry.insCode) {
           const current = positionMap.get(entry.insCode) ?? {
@@ -121,7 +122,7 @@ export async function queryLedgerHistory(ctx: WorkspaceCtx, sources: MarketSourc
       case "sell": {
         const qty = entry.quantity ?? 0n;
         const price = entry.priceRial ?? 0n;
-        const proceeds = qty * price - entry.feeRial - entry.taxRial;
+        const proceeds = tradeValueRial(qty, price, entry.insCode) - entry.feeRial - entry.taxRial;
         sellsNetRial += proceeds;
         if (entry.insCode) {
           const current = positionMap.get(entry.insCode) ?? {
@@ -159,7 +160,7 @@ export async function queryLedgerHistory(ctx: WorkspaceCtx, sources: MarketSourc
   const positions = [...positionMap.values()].map((pos) => {
     const netQuantity = pos.boughtQuantity - pos.soldQuantity;
     const quote = netQuantity > 0n ? quoteBy.get(pos.insCode) : undefined;
-    const estimatedMarketValueRial = netQuantity > 0n ? (quote ? netQuantity * quote.closeRial : null) : 0n;
+    const estimatedMarketValueRial = netQuantity > 0n ? (quote ? tradeValueRial(netQuantity, quote.closeRial, pos.insCode) : null) : 0n;
     if (netQuantity > 0n) {
       if (estimatedMarketValueRial !== null) holdingsMarketValueRial += estimatedMarketValueRial;
       else unpricedSymbols.push(pos.symbol);
@@ -169,6 +170,7 @@ export async function queryLedgerHistory(ctx: WorkspaceCtx, sources: MarketSourc
         ? pos.totalSellProceedsRial + estimatedMarketValueRial - pos.totalBuyCostRial
         : null;
     return {
+      insCode: pos.insCode,
       symbol: pos.symbol,
       boughtQuantity: pos.boughtQuantity,
       soldQuantity: pos.soldQuantity,
@@ -199,6 +201,7 @@ export async function queryLedgerHistory(ctx: WorkspaceCtx, sources: MarketSourc
         date: entry.occurredOn,
         dateJalali: isoToJalali(entry.occurredOn),
         kind: entry.kind,
+        insCode: entry.insCode,
         symbol: entry.insCode ? (symbolByInsCode.get(entry.insCode) ?? entry.insCode) : null,
         quantity: entry.quantity,
         priceRial: entry.priceRial,

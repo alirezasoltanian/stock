@@ -5,8 +5,11 @@ import {
   computeVirtualQuantity,
   detectConsensusAndConflicts,
   evaluateBranch,
+  evaluateSignalLifecycle,
   extractForwardSource,
+  type SignalDailyQuote,
 } from "./engine";
+import { dailyPriceBandPercent, isQuoteAfterSignal, isReturnPlausibleForBand, marketSessionHours } from "./market-rules";
 
 describe("extracting forward source from Bale or Telegram-copied messages", () => {
   it("detects forward_from_chat, forward_from, and Telegram @handle signatures", () => {
@@ -187,5 +190,134 @@ describe("channel signal scorecards and consensus/conflict radar", () => {
         kind: "conflict",
       }),
     ]);
+  });
+
+  it("respects Iranian market hours, daily price bands, and conditional pullback/breakout entries", () => {
+    // Market session close hours & daily bands
+    expect(marketSessionHours({ market: "tse", kind: "stock" }).closeMinute).toBe(12 * 60 + 30);
+    expect(marketSessionHours({ market: "ime", kind: "etf_commodity" }).closeMinute).toBe(18 * 60);
+    expect(marketSessionHours({ market: "tse", kind: "etf_fixed_income" }).closeMinute).toBe(15 * 60);
+    expect(dailyPriceBandPercent({ market: "tse", kind: "stock", boardCode: "N1" })).toBe(0.05);
+    expect(dailyPriceBandPercent({ market: "ifb", kind: "stock", boardCode: "31" })).toBe(0.03);
+    expect(dailyPriceBandPercent({ market: "tse", kind: "etf_equity", symbol: "اهرم", name: "صندوق اهرمی کاریزما" })).toBe(0.1);
+    expect(dailyPriceBandPercent({ market: "ime", kind: "etf_commodity", symbol: "عیار" })).toBe(0.1);
+    expect(dailyPriceBandPercent({ market: "crypto", kind: "crypto" })).toBeNull();
+
+    // Post-close Saturday (2026-12-26 = Sat 1405/10/05) at 16:46 Tehran (13:16Z): same-day close is NOT after signal!
+    const satAfterClose = new Date("2026-12-26T13:16:00Z"); // 16:46 Tehran
+    expect(isQuoteAfterSignal("2026-12-26", satAfterClose, { market: "tse", kind: "stock" }, satAfterClose)).toBe(false);
+    expect(isQuoteAfterSignal("2026-12-27", satAfterClose, { market: "tse", kind: "stock" }, new Date("2026-12-27T10:00:00Z"))).toBe(true);
+
+    // Intraday stock signal posted at 10:00 Tehran (06:30Z): not evaluated at 11:00, evaluated after 12:30 close
+    const satMidSession = new Date("2026-12-26T06:30:00Z"); // 10:00 Tehran
+    expect(isQuoteAfterSignal("2026-12-26", satMidSession, { market: "tse", kind: "stock" }, new Date("2026-12-26T07:30:00Z"))).toBe(false);
+    expect(isQuoteAfterSignal("2026-12-26", satMidSession, { market: "tse", kind: "stock" }, new Date("2026-12-26T09:10:00Z"))).toBe(true);
+
+    // Gold ETF (عیار) posted at 16:28 Tehran (12:58Z): closes at 18:00, so not evaluated at 16:45, evaluated at 18:10
+    const goldMid = new Date("2026-12-26T12:58:00Z"); // 16:28 Tehran
+    expect(isQuoteAfterSignal("2026-12-26", goldMid, { market: "ime", kind: "etf_commodity" }, new Date("2026-12-26T13:15:00Z"))).toBe(false);
+    expect(isQuoteAfterSignal("2026-12-26", goldMid, { market: "ime", kind: "etf_commodity" }, new Date("2026-12-26T14:40:00Z"))).toBe(true);
+
+    // Exact reproduction of pullback buy bug: خودرو entry 950 when Saturday close is 1194 (posted after close)
+    const khodroQuotes: SignalDailyQuote[] = [
+      { tradeDate: "2026-12-26", closeRial: 1_194n, lastRial: 1_164n, yesterdayRial: 1_150n },
+    ];
+    const pullbackBuy = {
+      id: "pb1",
+      sourceId: "baba",
+      sourceName: "بابا لنگ دراز",
+      kind: "signal_buy" as const,
+      primarySymbol: "خودرو",
+      entryPriceRial: 950n,
+      targetPriceRial: 1_663n,
+      stopLossRial: null,
+      outcomeStatus: "open" as const,
+      outcomePriceRial: null,
+      publishedAt: new Date("2026-12-26T13:42:00Z"), // 17:12 Tehran (after 12:30 close)
+    };
+    const sellAtClose = {
+      id: "sell1",
+      sourceId: "rasadchi",
+      sourceName: "رصدچی بورس",
+      kind: "signal_sell" as const,
+      primarySymbol: "فسوژ",
+      entryPriceRial: 37_390n,
+      targetPriceRial: 30_000n,
+      stopLossRial: null,
+      outcomeStatus: "open" as const,
+      outcomePriceRial: null,
+      publishedAt: new Date("2026-12-26T13:16:00Z"), // 16:46 Tehran (after 12:30 close)
+    };
+
+    const satCards = computeSourceScorecards(
+      [pullbackBuy, sellAtClose],
+      new Map([
+        ["خودرو", 1_194n],
+        ["فسوژ", 37_390n],
+      ]),
+      {
+        quotesBySymbol: new Map([
+          ["خودرو", khodroQuotes],
+          ["فسوژ", [{ tradeDate: "2026-12-26", closeRial: 37_390n, lastRial: 36_700n, yesterdayRial: 36_710n }]],
+        ]),
+        instrumentBySymbol: new Map([
+          ["خودرو", { market: "tse", kind: "stock", boardCode: "N2" }],
+          ["فسوژ", { market: "ifb", kind: "stock", boardCode: "1Z" }],
+        ]),
+        now: new Date("2026-12-26T14:00:00Z"),
+      },
+    );
+
+    const babaSat = satCards.find((c) => c.sourceId === "baba")!;
+    expect(babaSat).toMatchObject({ totalSignals: 1, evaluatedSignals: 0, waitingEntrySignals: 1, hitRate: null, avgReturnPercent: null });
+    const rasadchiSat = satCards.find((c) => c.sourceId === "rasadchi")!;
+    expect(rasadchiSat).toMatchObject({ totalSignals: 1, evaluatedSignals: 0, pendingSignals: 1, waitingEntrySignals: 0, hitRate: null, avgReturnPercent: null });
+
+    // Next day (Sunday): خودرو rallies to 1250 without ever hitting 950 -> STILL waiting_entry (no fake profit!)
+    // Meanwhile فسوژ drops to 35,500 -> sell signal IS evaluated with positive return (+5.05%)!
+    const sunNow = new Date("2026-12-27T10:00:00Z"); // 13:30 Tehran Sunday
+    const sunQuotesKhodro: SignalDailyQuote[] = [
+      ...khodroQuotes,
+      { tradeDate: "2026-12-27", closeRial: 1_250n, lastRial: 1_240n, yesterdayRial: 1_194n },
+    ];
+    const sunEvKhodro = evaluateSignalLifecycle(pullbackBuy, {
+      quotes: sunQuotesKhodro,
+      instrument: { market: "tse", kind: "stock", boardCode: "N2" },
+      now: sunNow,
+    });
+    expect(sunEvKhodro.status).toBe("waiting_entry");
+    expect(sunEvKhodro.evaluated).toBe(false);
+
+    const sunEvFesouj = evaluateSignalLifecycle(sellAtClose, {
+      quotes: [
+        { tradeDate: "2026-12-26", closeRial: 37_390n, lastRial: 36_700n, yesterdayRial: 36_710n },
+        { tradeDate: "2026-12-27", closeRial: 35_500n, lastRial: 35_400n, yesterdayRial: 37_390n },
+      ],
+      instrument: { market: "ifb", kind: "stock", boardCode: "1Z" },
+      now: sunNow,
+    });
+    expect(sunEvFesouj.status).toBe("open");
+    expect(sunEvFesouj.evaluated).toBe(true);
+    expect(sunEvFesouj.netReturnPercent).toBeCloseTo(5.05, 1);
+
+    // Later (Monday): خودرو drops to 940 and closes 980 -> pullback entry activates and evaluates!
+    const monEvKhodro = evaluateSignalLifecycle(pullbackBuy, {
+      quotes: [
+        ...sunQuotesKhodro,
+        { tradeDate: "2026-12-28", closeRial: 980n, lastRial: 940n, yesterdayRial: 1_000n },
+      ],
+      instrument: { market: "tse", kind: "stock", boardCode: "N2" },
+      now: new Date("2026-12-28T10:00:00Z"),
+    });
+    expect(monEvKhodro.status).toBe("open");
+    expect(monEvKhodro.activatedOn).toBe("2026-12-28");
+    expect(monEvKhodro.evaluated).toBe(true);
+    // (980 - 950)/950 - 0.0125 = +1.91%
+    expect(monEvKhodro.netReturnPercent).toBeCloseTo(1.91, 1);
+
+    // Daily price-limit plausibility check (fallback when pubQuote missing)
+    expect(isReturnPlausibleForBand(0.25, 0.05, 1, 0.03)).toBe(false); // +25% in 1 day on ±5% stock is impossible
+    expect(isReturnPlausibleForBand(0.18, 0.1, 1, 0.09)).toBe(true);   // leveraged ±10% ETF intraday swing is plausible
+    expect(isReturnPlausibleForBand(0.25, 0.05, 1, 0.24)).toBe(true);  // uncapped post-assembly re-opening IS allowed
   });
 });

@@ -3,6 +3,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { capitalSource, ledgerEntry, ledgerEntryAllocation, sourceReallocation } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { rowToEvent } from "@/lib/ledger/row";
+import { tradeValueRial } from "@/lib/quantity";
 
 import {
   computeProportionalAllocation,
@@ -146,7 +147,7 @@ export async function attachEntryAllocationsInTx(
 
     if (entry.kind === "buy" && entry.quantity && entry.priceRial) {
       const capState = replayCapital(upToDate, allocations, priorReallocs);
-      const required = entry.quantity * entry.priceRial + entry.feeRial;
+      const required = tradeValueRial(entry.quantity, entry.priceRial, entry.insCode) + entry.feeRial;
       const inferred = inferCashSourceFromState(capState, accountId, required, { allowFeeTolerance: true });
       if (inferred.status === "inferred") {
         effectiveSlices = [{ capitalSourceId: inferred.sourceId, quantity: entry.quantity }];

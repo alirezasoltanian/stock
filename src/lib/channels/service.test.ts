@@ -14,6 +14,7 @@ import {
   applySignalToBranch,
   bindInboxChannelByCode,
   channelsDashboard,
+  checkSignalTargetsAndStops,
   forkBranchFromMain,
   ingestChannelItem,
   listActiveChannelItems,
@@ -225,5 +226,44 @@ describe("Git-like shadow portfolio branches and merging to main via proposal", 
     const loaded = await getProposal(ws(), proposal.id);
     expect(loaded.kind).toBe("trade_import");
     expect(loaded.status).toBe("pending");
+  });
+
+  it("does not trigger target/stop before post-signal close or while a pullback entry is waiting_entry", async () => {
+    const pubAfterClose = new Date("2026-11-15T13:30:00Z"); // 17:00 Tehran (after 12:30 close)
+    const pullback = await ingestChannelItem(ws(), sources, {
+      dedupeKey: "bale_fwd:888:pullback",
+      source: { externalKey: "bale_chat:888", name: "کانال شرطی", origin: "bale_channel", username: "sharti" },
+      kind: "signal_buy",
+      symbols: ["فولاد"],
+      primarySymbol: "فولاد",
+      summary: "خرید پولبک فولاد روی ۴۵۰۰",
+      rawText: "فولاد روی ۴۵۰۰ بخر",
+      entryPriceRial: 4_500n,
+      targetPriceRial: 5_800n, // already below current close 6,000!
+      publishedAt: pubAfterClose,
+    });
+
+    // Same day after close: must NOT trigger hit_target!
+    const sameDayHits = await checkSignalTargetsAndStops(ctx.db, sources, new Date("2026-11-15T14:00:00Z"));
+    expect(sameDayHits.find((h) => h.sourceName === "کانال شرطی")).toBeUndefined();
+
+    // Next day when FOLAD stays at 6,200 (never pulled back to 4,500): STILL must NOT trigger hit_target!
+    const nextDaySources = {
+      ...sources,
+      tsetmc: {
+        ...sources.tsetmc,
+        quote: async () => ({
+          tradeDate: "2026-11-16",
+          closeRial: 6_200n,
+          lastRial: 6_150n,
+          yesterdayRial: 6_000n,
+        }),
+      },
+    } as unknown as MarketSources;
+    const nextDayHits = await checkSignalTargetsAndStops(ctx.db, nextDaySources, new Date("2026-11-16T10:00:00Z"));
+    expect(nextDayHits.find((h) => h.sourceName === "کانال شرطی")).toBeUndefined();
+
+    // Clean up test item
+    await ctx.db.delete(channelItem).where(eq(channelItem.id, pullback.item.id));
   });
 });

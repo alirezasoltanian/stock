@@ -1,4 +1,5 @@
 import { averagePriceRial, type LedgerEvent, type Position } from "@/lib/ledger/engine";
+import { tradeValueRial } from "@/lib/quantity";
 
 import { distributeBigInt } from "./math";
 
@@ -265,7 +266,7 @@ export function replayCapital(
           continue;
         }
         addPosition(toAcc.positions, rel.insCode, rel.quantity, removed.removedCost);
-        const avgPrice = averagePriceRial({ quantity: rel.quantity, costRial: removed.removedCost });
+        const avgPrice = averagePriceRial({ quantity: rel.quantity, costRial: removed.removedCost }, rel.insCode);
         fromSrc.cashFlows.push({
           date: rel.date,
           accountId: rel.accountId,
@@ -404,7 +405,7 @@ export function replayCapital(
       }
       case "opening_position": {
         const parts = resolveQuantitySlices(row.id, event.quantity, entrySlices, problems);
-        const totalCost = event.costRial ?? event.quantity * event.priceRial;
+        const totalCost = event.costRial ?? tradeValueRial(event.quantity, event.priceRial, event.insCode);
         const costs = distributeBigInt(
           totalCost,
           parts.map((part) => part.quantity),
@@ -449,7 +450,7 @@ export function replayCapital(
           const src = ensureSource(sources, part.sourceId);
           const acc = ensureAccountState(src, row.accountId);
           const sliceFee = fees[idx];
-          const cost = part.quantity * event.priceRial + sliceFee;
+          const cost = tradeValueRial(part.quantity, event.priceRial, event.insCode) + sliceFee;
           addPosition(acc.positions, event.insCode, part.quantity, cost);
           acc.cashRial -= cost;
           src.events.push({
@@ -479,7 +480,7 @@ export function replayCapital(
             problems.push({ entryId: row.id, sourceId: part.sourceId, code: "source_insufficient_quantity" });
             return;
           }
-          const proceeds = part.quantity * event.priceRial - fees[idx] - taxes[idx];
+          const proceeds = tradeValueRial(part.quantity, event.priceRial, event.insCode) - fees[idx] - taxes[idx];
           acc.realizedPnlRial += proceeds - removed.removedCost;
           acc.cashRial += proceeds;
           src.events.push({
@@ -582,7 +583,7 @@ export function replayCapital(
         if (event.insCode && event.quantity) {
           const parts = resolveQuantitySlices(row.id, event.quantity, entrySlices, problems);
           const matchedCosts = event.transferGroupId ? transferredShareCosts.get(event.transferGroupId) : undefined;
-          const totalCost = event.amountRial ?? event.quantity * (event.priceRial ?? 0n);
+          const totalCost = event.amountRial ?? tradeValueRial(event.quantity, event.priceRial ?? 0n, event.insCode);
           const fallbackCosts = distributeBigInt(
             totalCost,
             parts.map((part) => part.quantity),

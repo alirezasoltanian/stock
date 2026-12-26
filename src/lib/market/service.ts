@@ -3,7 +3,9 @@ import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { fxDaily, indexDaily, instrument, priceDaily } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { tehranDate } from "@/lib/dates";
+import { isCryptoInsCode } from "@/lib/quantity";
 
+import { nobitexInstrumentInfo } from "./nobitex";
 import type { MarketSources } from "./sources";
 import { TEDPIX_INS_CODE } from "./sources";
 
@@ -28,7 +30,11 @@ export async function ensureInstrument(db: Db, sources: MarketSources, insCode: 
   const [existing] = await db.select().from(instrument).where(eq(instrument.insCode, insCode));
   if (existing && now.getTime() - existing.updatedAt.getTime() < INSTRUMENT_MAX_AGE_MS) return existing;
 
-  const info = await sources.tsetmc.info(insCode);
+  const info = isCryptoInsCode(insCode)
+    ? sources.nobitex?.info
+      ? await sources.nobitex.info(insCode)
+      : nobitexInstrumentInfo(insCode)
+    : await sources.tsetmc.info(insCode);
   const values = { ...info, updatedAt: now };
   const [row] = await db
     .insert(instrument)
@@ -60,7 +66,7 @@ const toQuote = (row: typeof priceDaily.$inferSelect, stale: boolean): Quote => 
 });
 
 /**
- * Latest price for each instrument. Calls TSETMC at most once a minute per instrument;
+ * Latest price for each instrument. Calls TSETMC or Nobitex at most once a minute per instrument;
  * when it fails, returns the last stored price marked stale.
  */
 export async function refreshQuotes(db: Db, sources: MarketSources, insCodes: string[], now = new Date()) {
@@ -74,9 +80,17 @@ export async function refreshQuotes(db: Db, sources: MarketSources, insCodes: st
     }
 
     try {
-      const fresh = await sources.tsetmc.quote(insCode);
+      const crypto = isCryptoInsCode(insCode);
+      const fresh = crypto
+        ? sources.nobitex?.quote
+          ? await sources.nobitex.quote(insCode)
+          : (() => {
+              throw new Error("Nobitex quote source not configured");
+            })()
+        : await sources.tsetmc.quote(insCode);
       const previous = await latestStored(db, insCode, fresh.tradeDate);
-      const verified = !previous || previous.closeRial === fresh.yesterdayRial ? 1 : 0;
+      // Crypto trades 24/7 with no TSETMC corporate actions/splits, so yesterday's rolling 24h open need not match a prior close.
+      const verified = crypto || !previous || previous.closeRial === fresh.yesterdayRial ? 1 : 0;
       const values = { insCode, ...fresh, verified, fetchedAt: now };
       const [row] = await db
         .insert(priceDaily)
@@ -94,7 +108,12 @@ export async function refreshQuotes(db: Db, sources: MarketSources, insCodes: st
 
 /** Stores official daily closes on or after `fromIso`. Returns the number of days written. */
 export async function backfillHistory(db: Db, sources: MarketSources, insCode: string, fromIso: string, now = new Date()) {
-  const days = (await sources.tsetmc.history(insCode)).filter((day) => day.tradeDate >= fromIso);
+  const rawDays = isCryptoInsCode(insCode)
+    ? sources.nobitex?.history
+      ? await sources.nobitex.history(insCode, fromIso)
+      : []
+    : await sources.tsetmc.history(insCode);
+  const days = rawDays.filter((day) => day.tradeDate >= fromIso);
   if (days.length === 0) return 0;
   await db
     .insert(priceDaily)

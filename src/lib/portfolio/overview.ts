@@ -6,6 +6,7 @@ import { computeFees } from "@/lib/fees/calculate";
 import { replay, type LedgerProblem } from "@/lib/ledger/engine";
 import { ensureInstrument, refreshQuotes, storedHistory, syncIndex, syncUsdt, type Quote } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
+import { quantityScale } from "@/lib/quantity";
 
 import { feeSchedule, loadEvents, type WorkspaceCtx } from "./service";
 import { consolidate, dailyPerformance, valueHoldings } from "./valuation";
@@ -55,8 +56,9 @@ export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSource
     const quote: Quote | undefined = quoteBy.get(row.insCode);
     // Price at which a sale, after its fee and tax, gives back exactly the cost.
     const saleCost = sellCost(row.insCode, row.costRial);
+    const scale = quantityScale(row.insCode);
     const net = row.quantity * (row.costRial - saleCost);
-    const breakEvenRial = net > 0n ? (row.costRial * row.costRial + net - 1n) / net : null;
+    const breakEvenRial = net > 0n ? (row.costRial * row.costRial * scale + net - 1n) / net : null;
     return {
       ...row,
       breakEvenRial,

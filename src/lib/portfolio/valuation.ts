@@ -1,4 +1,5 @@
 import { averagePriceRial, replay, type LedgerEvent, type LedgerState, type Position } from "@/lib/ledger/engine";
+import { tradeValueRial } from "@/lib/quantity";
 
 /** Merges several accounts into one view: same instrument becomes one weighted-average row. */
 export function consolidate(states: LedgerState[]) {
@@ -48,13 +49,13 @@ export function valueHoldings(
 
   for (const [insCode, position] of state.positions) {
     const price = prices.get(insCode) ?? null;
-    const base = { insCode, quantity: position.quantity, costRial: position.costRial, avgPriceRial: averagePriceRial(position) };
+    const base = { insCode, quantity: position.quantity, costRial: position.costRial, avgPriceRial: averagePriceRial(position, insCode) };
     if (price === null) {
       missingPrices.push(insCode);
       rows.push({ ...base, priceRial: null, marketValueRial: null, liquidationValueRial: null, unrealizedPnlRial: null });
       continue;
     }
-    const marketValue = position.quantity * price;
+    const marketValue = tradeValueRial(position.quantity, price, insCode);
     const liquidation = marketValue - sellCost(insCode, marketValue);
     costRial += position.costRial;
     marketValueRial += marketValue;
@@ -94,12 +95,12 @@ function externalFlow(event: LedgerEvent, closeOnDay: (insCode: string) => bigin
     case "withdrawal":
       return -event.amountRial;
     case "opening_position":
-      return event.quantity * (closeOnDay(event.insCode) ?? event.priceRial);
+      return tradeValueRial(event.quantity, closeOnDay(event.insCode) ?? event.priceRial, event.insCode);
     case "transfer_in":
-      if (event.insCode && event.quantity) return event.quantity * (closeOnDay(event.insCode) ?? event.priceRial ?? 0n);
+      if (event.insCode && event.quantity) return tradeValueRial(event.quantity, closeOnDay(event.insCode) ?? event.priceRial ?? 0n, event.insCode);
       return event.amountRial ?? 0n;
     case "transfer_out":
-      if (event.insCode && event.quantity) return -(event.quantity * (closeOnDay(event.insCode) ?? 0n));
+      if (event.insCode && event.quantity) return -tradeValueRial(event.quantity, closeOnDay(event.insCode) ?? 0n, event.insCode);
       return -(event.amountRial ?? 0n);
     default:
       return 0n;
@@ -181,12 +182,13 @@ export function dailyPerformance(
     const state = replay(sorted.filter((entry) => entry.date <= date).map((entry) => entry.event));
     let netWorthRial = state.cashRial;
     for (const [insCode, position] of state.positions) {
-      netWorthRial += position.quantity * (lastClose.get(insCode) ?? position.costRial / position.quantity);
+      const close = lastClose.get(insCode);
+      netWorthRial += close !== undefined ? tradeValueRial(position.quantity, close, insCode) : position.costRial;
     }
     for (const pair of inTransitPairs) {
       if (pair.outDate <= date && date < pair.inDate) {
         if (pair.outEvent.insCode && pair.outEvent.quantity) {
-          netWorthRial += pair.outEvent.quantity * (lastClose.get(pair.outEvent.insCode) ?? 0n);
+          netWorthRial += tradeValueRial(pair.outEvent.quantity, lastClose.get(pair.outEvent.insCode) ?? 0n, pair.outEvent.insCode);
         } else if (pair.outEvent.amountRial) {
           netWorthRial += pair.outEvent.amountRial;
         }

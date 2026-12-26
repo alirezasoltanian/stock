@@ -1,8 +1,10 @@
 "use server";
 
+import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
+import { ledgerEntry } from "@/db/schema";
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { createFundPool, FundUnitError, recordFundUnitEvent, reverseFundUnitEvent } from "@/lib/capital/fund-service";
 import {
@@ -18,6 +20,7 @@ import { ensureInstrument } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
 import { formInteger, formJalaliDate } from "@/lib/portfolio/input";
 import { LedgerRejectedError } from "@/lib/portfolio/service";
+import { insCodeSchema, parseQuantity } from "@/lib/quantity";
 
 export type CapitalActionResult<T extends Record<string, unknown> = Record<string, never>> =
   | ({ ok: true } & T)
@@ -87,16 +90,16 @@ export async function updateCapitalSourceAction(input: z.input<typeof updateSour
   });
 }
 
-const allocationSliceSchema = z.object({
+const rawAllocationSliceSchema = z.object({
   capitalSourceId: uuid,
-  quantity: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
+  quantity: z.string().optional().transform((v) => (v?.trim() ? v : undefined)),
   amountRial: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
 });
 
 const setEntryAllocationsSchema = z.object({
   ledgerEntryId: uuid,
   accountId: uuid.optional(),
-  slices: z.array(allocationSliceSchema),
+  slices: z.array(rawAllocationSliceSchema),
 });
 
 export async function setEntryAllocationsAction(input: z.input<typeof setEntryAllocationsSchema>) {
@@ -105,22 +108,43 @@ export async function setEntryAllocationsAction(input: z.input<typeof setEntryAl
     async () => {
       const { ctx } = await workspaceCtx({ portfolio: ["write"] });
       const data = setEntryAllocationsSchema.parse(input);
-      await setEntryAllocations(ctx, data.ledgerEntryId, data.slices);
+      const [entry] = await ctx.db
+        .select({ insCode: ledgerEntry.insCode })
+        .from(ledgerEntry)
+        .where(and(eq(ledgerEntry.id, data.ledgerEntryId), eq(ledgerEntry.organizationId, ctx.organizationId)));
+      const slices = data.slices.map((slice) => ({
+        capitalSourceId: slice.capitalSourceId,
+        quantity: slice.quantity ? parseQuantity(slice.quantity, entry?.insCode, 1n) : undefined,
+        amountRial: slice.amountRial,
+      }));
+      await setEntryAllocations(ctx, data.ledgerEntryId, slices);
     },
     ["/sources", "/portfolios", "/dashboard", ...(accountId ? [`/accounts/${accountId}`] : [])],
   );
 }
 
-const reallocationSchema = z.object({
-  accountId: uuid,
-  date: jalaliDate,
-  fromSourceId: z.string().nullable().transform((v) => (v && v !== "__unallocated__" ? uuid.parse(v) : null)),
-  toSourceId: z.string().nullable().transform((v) => (v && v !== "__unallocated__" ? uuid.parse(v) : null)),
-  insCode: z.string().regex(/^\d+$/).nullable().optional(),
-  quantity: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
-  amountRial: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
-  note: z.string().trim().max(500).optional(),
-});
+const reallocationSchema = z
+  .object({
+    accountId: uuid,
+    date: jalaliDate,
+    fromSourceId: z.string().nullable().transform((v) => (v && v !== "__unallocated__" ? uuid.parse(v) : null)),
+    toSourceId: z.string().nullable().transform((v) => (v && v !== "__unallocated__" ? uuid.parse(v) : null)),
+    insCode: insCodeSchema.nullable().optional(),
+    quantity: z.string().optional().transform((v) => (v?.trim() ? v : undefined)),
+    amountRial: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
+    note: z.string().trim().max(500).optional(),
+  })
+  .transform((data, ctx) => {
+    try {
+      return {
+        ...data,
+        quantity: data.quantity ? parseQuantity(data.quantity, data.insCode, 1n) : undefined,
+      };
+    } catch (error) {
+      ctx.addIssue({ code: "custom", message: (error as Error).message });
+      return z.NEVER;
+    }
+  });
 
 export async function recordSourceReallocationAction(input: z.input<typeof reallocationSchema>) {
   return run(
@@ -152,17 +176,34 @@ export async function reverseSourceReallocationAction(input: { reallocationId: s
   );
 }
 
-const brokerTransferSchema = z.object({
-  fromAccountId: uuid,
-  toAccountId: uuid,
-  date: jalaliDate,
-  arrivalDate: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(jalaliDate.optional()),
-  insCode: z.string().regex(/^\d+$/).optional(),
-  quantity: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
-  amountRial: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
-  allocations: z.array(allocationSliceSchema).default([]),
-  note: z.string().trim().max(500).optional(),
-});
+const brokerTransferSchema = z
+  .object({
+    fromAccountId: uuid,
+    toAccountId: uuid,
+    date: jalaliDate,
+    arrivalDate: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(jalaliDate.optional()),
+    insCode: insCodeSchema.optional(),
+    quantity: z.string().optional().transform((v) => (v?.trim() ? v : undefined)),
+    amountRial: z.string().optional().transform((v) => (v?.trim() ? v : undefined)).pipe(formInteger(1n).optional()),
+    allocations: z.array(rawAllocationSliceSchema).default([]),
+    note: z.string().trim().max(500).optional(),
+  })
+  .transform((data, ctx) => {
+    try {
+      return {
+        ...data,
+        quantity: data.quantity ? parseQuantity(data.quantity, data.insCode, 1n) : undefined,
+        allocations: data.allocations.map((slice) => ({
+          capitalSourceId: slice.capitalSourceId,
+          quantity: slice.quantity ? parseQuantity(slice.quantity, data.insCode, 1n) : undefined,
+          amountRial: slice.amountRial,
+        })),
+      };
+    } catch (error) {
+      ctx.addIssue({ code: "custom", message: (error as Error).message });
+      return z.NEVER;
+    }
+  });
 
 export async function recordBrokerTransferAction(input: z.input<typeof brokerTransferSchema>) {
   return run(

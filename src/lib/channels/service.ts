@@ -1,3 +1,4 @@
+import { appendAudioTranscript } from "./extract";
 import { telegramPostLink } from "./post-links";
 import { createHash } from "node:crypto";
 
@@ -17,7 +18,7 @@ import type { Db } from "@/db/types";
 import { tehranDate } from "@/lib/dates";
 import { resolveSymbol } from "@/lib/import/resolve";
 import { replay } from "@/lib/ledger/engine";
-import { refreshQuotes } from "@/lib/market/service";
+import { refreshQuotes, storedHistory } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 import { portfolioOverview } from "@/lib/portfolio/overview";
@@ -29,11 +30,14 @@ import {
   computeVirtualQuantity,
   detectConsensusAndConflicts,
   evaluateBranch,
+  evaluateSignalLifecycle,
   type BaseBranchPosition,
   type BranchAllocationMode,
   type ExtractedForwardSource,
+  type SignalDailyQuote,
   type SignalScoreItem,
 } from "./engine";
+import { shiftIsoDate, type SignalInstrumentMeta } from "./market-rules";
 
 export type ContextMode = "today" | "since" | "window" | "all";
 export type InboxPlatform = "bale" | "telegram";
@@ -280,9 +284,9 @@ export async function ingestChannelItem(
           primaryInsCode = null;
         }
       }
-      if (!entryPriceRial && primaryInsCode && (input.kind === "signal_buy" || input.kind === "signal_sell")) {
-        const quote = await sources.tsetmc.quote(primaryInsCode).catch(() => null);
-        if (quote && quote.closeRial > 0n) entryPriceRial = quote.closeRial;
+      if (primaryInsCode && (input.kind === "signal_buy" || input.kind === "signal_sell")) {
+        const [quote] = await refreshQuotes(ctx.db, sources, [primaryInsCode], input.publishedAt ?? new Date()).catch(() => []);
+        if (!entryPriceRial && quote && quote.closeRial > 0n) entryPriceRial = quote.closeRial;
       }
     }
   }
@@ -405,35 +409,134 @@ export async function getChannelItemById(ctx: WorkspaceCtx, itemId: string) {
   return { ...row.item, sourceName: row.sourceName ?? "منبع نامشخص" };
 }
 
-/** Finds the most recent non-noise channel item mentioning a symbol, regardless of the active /today cursor window. */
-export async function findLatestChannelItemBySymbol(ctx: WorkspaceCtx, symbol: string) {
-  const target = normalizeFa(symbol);
-  if (!target) return null;
+export type ChannelMediaKind = "audio" | "image" | "pdf";
+
+export type ChannelItemSearchFilter = {
+  symbol?: string;
+  source?: string;
+  query?: string;
+  mediaKind?: ChannelMediaKind;
+  limit?: number;
+};
+
+function normQuery(value: string | null | undefined): string {
+  return normalizeFa(value ?? "").toLowerCase();
+}
+
+function matchesMediaKind(mediaType: string | null | undefined, mediaKind?: ChannelMediaKind): boolean {
+  if (!mediaKind) return true;
+  const lower = (mediaType ?? "").toLowerCase();
+  if (mediaKind === "audio") return lower.startsWith("audio/");
+  if (mediaKind === "image") return lower.startsWith("image/");
+  if (mediaKind === "pdf") return lower === "application/pdf";
+  return true;
+}
+
+type ChannelItemRowWithSource = typeof channelItem.$inferSelect & {
+  sourceName: string;
+  sourceUsername: string | null;
+};
+
+function filterChannelRows(rows: ChannelItemRowWithSource[], filter: ChannelItemSearchFilter): ChannelItemRowWithSource[] {
+  const sourceQ = normQuery(filter.source);
+  const symbolQ = normQuery(filter.symbol);
+  const textQ = normQuery(filter.query);
+
+  let candidates = rows.filter((row) => matchesMediaKind(row.mediaType, filter.mediaKind));
+
+  if (sourceQ) {
+    candidates = candidates.filter((row) => {
+      const name = normQuery(row.sourceName);
+      const handle = normQuery(row.sourceUsername);
+      const raw = normQuery(row.rawText);
+      return name.includes(sourceQ) || handle.includes(sourceQ) || raw.includes(`@${sourceQ}`);
+    });
+  }
+
+  if (symbolQ) {
+    const exact = candidates.filter(
+      (row) =>
+        (row.primarySymbol && normQuery(row.primarySymbol) === symbolQ) ||
+        row.symbols.some((s) => normQuery(s) === symbolQ),
+    );
+    candidates =
+      exact.length > 0
+        ? exact
+        : candidates.filter(
+            (row) =>
+              (row.primarySymbol && normQuery(row.primarySymbol).includes(symbolQ)) ||
+              row.symbols.some((s) => normQuery(s).includes(symbolQ)),
+          );
+  }
+
+  if (textQ) {
+    candidates = candidates.filter(
+      (row) =>
+        normQuery(row.sourceName).includes(textQ) ||
+        normQuery(row.sourceUsername).includes(textQ) ||
+        normQuery(row.summary).includes(textQ) ||
+        normQuery(row.rawText).includes(textQ) ||
+        normQuery(row.primarySymbol).includes(textQ) ||
+        row.symbols.some((s) => normQuery(s).includes(textQ)),
+    );
+  }
+
+  return filter.limit ? candidates.slice(0, filter.limit) : candidates;
+}
+
+/** Searches recent non-noise channel items by source/analyst, symbol, keyword, or media kind regardless of the active cursor window. */
+export async function searchChannelItems(ctx: WorkspaceCtx, filter: ChannelItemSearchFilter) {
   const rows = await ctx.db
     .select({
       item: channelItem,
       sourceName: signalSource.name,
+      sourceUsername: signalSource.username,
     })
     .from(channelItem)
     .leftJoin(signalSource, and(eq(signalSource.id, channelItem.sourceId), eq(signalSource.organizationId, ctx.organizationId)))
     .where(and(eq(channelItem.organizationId, ctx.organizationId), ne(channelItem.kind, "noise")))
     .orderBy(desc(channelItem.publishedAt))
-    .limit(120);
+    .limit(200);
 
-  const exact = rows.find(
-    ({ item }) =>
-      (item.primarySymbol && normalizeFa(item.primarySymbol) === target) ||
-      item.symbols.some((s) => normalizeFa(s) === target),
-  );
-  const partial =
-    exact ??
-    rows.find(
-      ({ item }) =>
-        (item.primarySymbol && normalizeFa(item.primarySymbol).includes(target)) ||
-        item.symbols.some((s) => normalizeFa(s).includes(target)),
-    );
-  if (!partial) return null;
-  return { ...partial.item, sourceName: partial.sourceName ?? "منبع نامشخص" };
+  const mapped: ChannelItemRowWithSource[] = rows.map(({ item, sourceName, sourceUsername }) => ({
+    ...item,
+    sourceName: sourceName ?? "منبع نامشخص",
+    sourceUsername: sourceUsername ?? null,
+  }));
+
+  return filterChannelRows(mapped, filter);
+}
+
+/** Finds the most recent non-noise channel item matching any combination of symbol, source, query, and mediaKind. */
+export async function findLatestChannelItem(ctx: WorkspaceCtx, filter: ChannelItemSearchFilter) {
+  const matches = await searchChannelItems(ctx, { ...filter, limit: 1 });
+  return matches[0] ?? null;
+}
+
+/** Finds the most recent non-noise channel item mentioning a symbol, regardless of the active /today cursor window. */
+export async function findLatestChannelItemBySymbol(ctx: WorkspaceCtx, symbol: string) {
+  const target = normalizeFa(symbol);
+  if (!target) return null;
+  return findLatestChannelItem(ctx, { symbol: target });
+}
+
+/** Persists an on-demand audio transcript onto a workspace-scoped channel item's rawText so future reads don't re-transcribe. */
+export async function appendChannelItemTranscript(ctx: WorkspaceCtx, itemId: string, transcript: string): Promise<string | null> {
+  const clean = transcript.trim();
+  if (!clean) return null;
+  const [existing] = await ctx.db
+    .select({ id: channelItem.id, rawText: channelItem.rawText })
+    .from(channelItem)
+    .where(and(eq(channelItem.id, itemId), eq(channelItem.organizationId, ctx.organizationId)))
+    .limit(1);
+  if (!existing) return null;
+  const nextRawText = appendAudioTranscript(existing.rawText, clean);
+  if (nextRawText === existing.rawText) return nextRawText;
+  await ctx.db
+    .update(channelItem)
+    .set({ rawText: nextRawText })
+    .where(and(eq(channelItem.id, itemId), eq(channelItem.organizationId, ctx.organizationId)));
+  return nextRawText;
 }
 
 function serializeBasePositions(positions: BaseBranchPosition[]) {
@@ -701,23 +804,71 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
     }
   }
 
-  // Refresh latest quotes for any additional insCodes referenced in branches or open signals
+  // Refresh latest quotes & load daily price history for all referenced instruments
   const extraInsCodes = new Set<string>();
   for (const { item } of allRawItems) if (item.primaryInsCode) extraInsCodes.add(item.primaryInsCode);
   for (const action of actionRows) if (action.insCode) extraInsCodes.add(action.insCode);
   for (const branch of branchRows) {
     for (const pos of parseBasePositions(branch.basePositions)) if (pos.insCode) extraInsCodes.add(pos.insCode);
   }
+
+  const instrumentBySymbol = new Map<string, SignalInstrumentMeta>();
+  const quotesBySymbol = new Map<string, SignalDailyQuote[]>();
+
   if (extraInsCodes.size > 0) {
     const codeList = [...extraInsCodes];
+    let earliestSignalDate = tehranDate(now);
+    for (const { item } of allRawItems) {
+      if (item.kind !== "signal_buy" && item.kind !== "signal_sell") continue;
+      const d = tehranDate(item.publishedAt);
+      if (d < earliestSignalDate) earliestSignalDate = d;
+    }
+    const historyFrom = shiftIsoDate(earliestSignalDate, -5);
+
     const [insts, quotes] = await Promise.all([
-      ctx.db.select({ insCode: instrument.insCode, symbol: instrument.symbol }).from(instrument).where(inArray(instrument.insCode, codeList)),
+      ctx.db
+        .select({
+          insCode: instrument.insCode,
+          symbol: instrument.symbol,
+          market: instrument.market,
+          kind: instrument.kind,
+          name: instrument.name,
+          boardCode: instrument.boardCode,
+        })
+        .from(instrument)
+        .where(inArray(instrument.insCode, codeList)),
       refreshQuotes(ctx.db, sources, codeList, now).catch(() => []),
     ]);
-    const symbolByCode = new Map(insts.map((i) => [i.insCode, normalizeFa(i.symbol)]));
+
+    const symbolByCode = new Map<string, string>();
+    for (const inst of insts) {
+      const sym = normalizeFa(inst.symbol);
+      symbolByCode.set(inst.insCode, sym);
+      instrumentBySymbol.set(sym, {
+        market: inst.market,
+        kind: inst.kind,
+        name: inst.name,
+        symbol: sym,
+        boardCode: inst.boardCode,
+      });
+    }
     for (const q of quotes) {
       const sym = symbolByCode.get(q.insCode);
       if (sym && q.closeRial > 0n) pricesBySymbol.set(sym, q.closeRial);
+    }
+
+    const historyRows = await storedHistory(ctx.db, codeList, historyFrom).catch(() => []);
+    for (const row of historyRows) {
+      const sym = symbolByCode.get(row.insCode);
+      if (!sym) continue;
+      const list = quotesBySymbol.get(sym) ?? [];
+      list.push({
+        tradeDate: row.tradeDate,
+        closeRial: row.closeRial,
+        lastRial: row.lastRial,
+        yesterdayRial: row.yesterdayRial,
+      });
+      quotesBySymbol.set(sym, list);
     }
   }
 
@@ -735,27 +886,56 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
     return { ...branch, actions, evaluation };
   });
 
-  const scoreItems: SignalScoreItem[] = allRawItems.map(({ item, sourceName }) => ({
-    id: item.id,
-    sourceId: item.sourceId,
-    sourceName: sourceName ?? "منبع نامشخص",
-    kind: item.kind,
-    primarySymbol: item.primarySymbol,
-    entryPriceRial: item.entryPriceRial,
-    targetPriceRial: item.targetPriceRial,
-    stopLossRial: item.stopLossRial,
-    outcomeStatus: item.outcomeStatus,
-    outcomePriceRial: item.outcomePriceRial,
-    publishedAt: item.publishedAt,
-  }));
+  const scoreItems: SignalScoreItem[] = allRawItems.map(({ item, sourceName }) => {
+    const sym = item.primarySymbol ? normalizeFa(item.primarySymbol) : null;
+    return {
+      id: item.id,
+      sourceId: item.sourceId,
+      sourceName: sourceName ?? "منبع نامشخص",
+      kind: item.kind,
+      primarySymbol: sym,
+      entryPriceRial: item.entryPriceRial,
+      targetPriceRial: item.targetPriceRial,
+      stopLossRial: item.stopLossRial,
+      outcomeStatus: item.outcomeStatus,
+      outcomePriceRial: item.outcomePriceRial,
+      publishedAt: item.publishedAt,
+      instrument: sym ? instrumentBySymbol.get(sym) ?? null : null,
+    };
+  });
 
-  const scorecards = computeSourceScorecards(scoreItems, pricesBySymbol);
+  const marketCtx = { quotesBySymbol, instrumentBySymbol, now };
+  const scorecards = computeSourceScorecards(scoreItems, pricesBySymbol, marketCtx);
   const radar = detectConsensusAndConflicts(scoreItems, 7, now);
+
+  const enrichedActiveItems = activeItems.map((item) => {
+    if (item.kind !== "signal_buy" && item.kind !== "signal_sell") {
+      return { ...item, evaluation: null };
+    }
+    const sym = item.primarySymbol ? normalizeFa(item.primarySymbol) : null;
+    const evaluation = evaluateSignalLifecycle(
+      {
+        kind: item.kind,
+        primarySymbol: sym,
+        entryPriceRial: item.entryPriceRial,
+        outcomeStatus: item.outcomeStatus,
+        outcomePriceRial: item.outcomePriceRial,
+        publishedAt: item.publishedAt,
+      },
+      {
+        quotes: sym ? quotesBySymbol.get(sym) : undefined,
+        latestPrice: sym ? pricesBySymbol.get(sym) ?? null : null,
+        instrument: sym ? instrumentBySymbol.get(sym) ?? null : null,
+        now,
+      },
+    );
+    return { ...item, evaluation };
+  });
 
   return {
     inboxChannels,
     cursor,
-    activeItems,
+    activeItems: enrichedActiveItems,
     branches,
     scorecards,
     radar,
@@ -763,7 +943,7 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
   };
 }
 
-/** Daily worker check: updates open signals whose target or stop-loss was reached by the latest TSETMC close. */
+/** Daily worker check: updates activated open signals whose target or stop-loss was reached after a post-signal close. */
 export async function checkSignalTargetsAndStops(db: Db, sources: MarketSources, now = new Date()) {
   const openSignals = await db
     .select({ item: channelItem, sourceName: signalSource.name })
@@ -771,35 +951,105 @@ export async function checkSignalTargetsAndStops(db: Db, sources: MarketSources,
     .leftJoin(signalSource, eq(signalSource.id, channelItem.sourceId))
     .where(and(eq(channelItem.outcomeStatus, "open"), inArray(channelItem.kind, ["signal_buy", "signal_sell"])));
 
+  const candidateSignals = openSignals.filter(
+    ({ item }) => item.primaryInsCode && (item.targetPriceRial || item.stopLossRial),
+  );
+  if (candidateSignals.length === 0) return [];
+
+  const insCodes = [...new Set(candidateSignals.map(({ item }) => item.primaryInsCode!))];
+  let earliestDate = tehranDate(now);
+  for (const { item } of candidateSignals) {
+    const d = tehranDate(item.publishedAt);
+    if (d < earliestDate) earliestDate = d;
+  }
+
+  const [instRows] = await Promise.all([
+    db
+      .select({
+        insCode: instrument.insCode,
+        symbol: instrument.symbol,
+        market: instrument.market,
+        kind: instrument.kind,
+        name: instrument.name,
+        boardCode: instrument.boardCode,
+      })
+      .from(instrument)
+      .where(inArray(instrument.insCode, insCodes)),
+    refreshQuotes(db, sources, insCodes, now).catch(() => []),
+  ]);
+
+  const instByCode = new Map<string, SignalInstrumentMeta>();
+  for (const inst of instRows) {
+    instByCode.set(inst.insCode, {
+      market: inst.market,
+      kind: inst.kind,
+      name: inst.name,
+      symbol: normalizeFa(inst.symbol),
+      boardCode: inst.boardCode,
+    });
+  }
+
+  const historyRows = await storedHistory(db, insCodes, shiftIsoDate(earliestDate, -5)).catch(() => []);
+  const quotesByCode = new Map<string, SignalDailyQuote[]>();
+  for (const row of historyRows) {
+    const list = quotesByCode.get(row.insCode) ?? [];
+    list.push({
+      tradeDate: row.tradeDate,
+      closeRial: row.closeRial,
+      lastRial: row.lastRial,
+      yesterdayRial: row.yesterdayRial,
+    });
+    quotesByCode.set(row.insCode, list);
+  }
+
   const triggered: { organizationId: string; symbol: string; sourceName: string; hit: "hit_target" | "hit_stop"; priceRial: bigint }[] = [];
   const today = tehranDate(now);
 
-  for (const { item, sourceName } of openSignals) {
-    if (!item.primaryInsCode || (!item.targetPriceRial && !item.stopLossRial)) continue;
-    const quote = await sources.tsetmc.quote(item.primaryInsCode).catch(() => null);
-    if (!quote || quote.closeRial <= 0n) continue;
+  for (const { item, sourceName } of candidateSignals) {
+    const insCode = item.primaryInsCode!;
+    const quotes = quotesByCode.get(insCode);
+    if (!quotes || quotes.length === 0) continue;
 
+    const ev = evaluateSignalLifecycle(
+      {
+        kind: item.kind,
+        primarySymbol: item.primarySymbol,
+        entryPriceRial: item.entryPriceRial,
+        outcomeStatus: item.outcomeStatus,
+        outcomePriceRial: item.outcomePriceRial,
+        publishedAt: item.publishedAt,
+      },
+      {
+        quotes,
+        instrument: instByCode.get(insCode) ?? null,
+        now,
+      },
+    );
+    // Do not close signals that have not entered yet (waiting_entry) or have no post-signal close (awaiting_market).
+    if (!ev.evaluated || ev.status !== "open" || !ev.refPriceRial || ev.refPriceRial <= 0n) continue;
+
+    const closeRial = ev.refPriceRial;
     let hit: "hit_target" | "hit_stop" | null = null;
     if (item.kind === "signal_buy") {
-      if (item.targetPriceRial && quote.closeRial >= item.targetPriceRial) hit = "hit_target";
-      else if (item.stopLossRial && quote.closeRial <= item.stopLossRial) hit = "hit_stop";
+      if (item.targetPriceRial && closeRial >= item.targetPriceRial) hit = "hit_target";
+      else if (item.stopLossRial && closeRial <= item.stopLossRial) hit = "hit_stop";
     } else {
-      if (item.targetPriceRial && quote.closeRial <= item.targetPriceRial) hit = "hit_target";
-      else if (item.stopLossRial && quote.closeRial >= item.stopLossRial) hit = "hit_stop";
+      if (item.targetPriceRial && closeRial <= item.targetPriceRial) hit = "hit_target";
+      else if (item.stopLossRial && closeRial >= item.stopLossRial) hit = "hit_stop";
     }
     if (!hit) continue;
 
     await db
       .update(channelItem)
-      .set({ outcomeStatus: hit, outcomePriceRial: quote.closeRial, outcomeDate: today })
+      .set({ outcomeStatus: hit, outcomePriceRial: closeRial, outcomeDate: today })
       .where(eq(channelItem.id, item.id));
 
     triggered.push({
       organizationId: item.organizationId,
-      symbol: item.primarySymbol ?? item.primaryInsCode,
+      symbol: item.primarySymbol ?? insCode,
       sourceName: sourceName ?? "کانال",
       hit,
-      priceRial: quote.closeRial,
+      priceRial: closeRial,
     });
   }
 

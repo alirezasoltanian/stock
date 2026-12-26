@@ -4,6 +4,8 @@
  * All money is in integer rials.
  */
 
+import { averageUnitPriceRial, tradeValueRial } from "@/lib/quantity";
+
 type Base = { id: string };
 
 export type LedgerEvent = Base &
@@ -55,9 +57,9 @@ export type LedgerState = {
   problems: LedgerProblem[];
 };
 
-/** Average price per unit, rounded half up to a whole rial. */
-export function averagePriceRial(position: Position) {
-  return (position.costRial * 2n + position.quantity) / (position.quantity * 2n);
+/** Average price per whole unit, rounded half up to a whole rial. */
+export function averagePriceRial(position: Position, insCode?: string | null) {
+  return averageUnitPriceRial(position.costRial, position.quantity, insCode);
 }
 
 function findReversals(events: LedgerEvent[], problems: LedgerProblem[]) {
@@ -94,7 +96,7 @@ export function replay(events: LedgerEvent[]): LedgerState {
 
     switch (event.kind) {
       case "opening_position":
-        add(event.insCode, event.quantity, event.costRial ?? event.quantity * event.priceRial);
+        add(event.insCode, event.quantity, event.costRial ?? tradeValueRial(event.quantity, event.priceRial, event.insCode));
         break;
       case "opening_cash":
       case "deposit":
@@ -105,7 +107,7 @@ export function replay(events: LedgerEvent[]): LedgerState {
         cashRial -= event.amountRial;
         break;
       case "buy": {
-        const cost = event.quantity * event.priceRial + event.feeRial;
+        const cost = tradeValueRial(event.quantity, event.priceRial, event.insCode) + event.feeRial;
         add(event.insCode, event.quantity, cost);
         cashRial -= cost;
         break;
@@ -131,7 +133,7 @@ export function replay(events: LedgerEvent[]): LedgerState {
       }
       case "transfer_in": {
         if (event.insCode && event.quantity) {
-          const cost = event.amountRial ?? event.quantity * (event.priceRial ?? 0n);
+          const cost = event.amountRial ?? tradeValueRial(event.quantity, event.priceRial ?? 0n, event.insCode);
           add(event.insCode, event.quantity, cost);
         } else if (event.amountRial !== undefined) {
           cashRial += event.amountRial;
@@ -146,7 +148,7 @@ export function replay(events: LedgerEvent[]): LedgerState {
         }
         const removedCost =
           event.quantity === held.quantity ? held.costRial : (held.costRial * event.quantity) / held.quantity;
-        const proceeds = event.quantity * event.priceRial - event.feeRial - event.taxRial;
+        const proceeds = tradeValueRial(event.quantity, event.priceRial, event.insCode) - event.feeRial - event.taxRial;
         realizedPnlRial += proceeds - removedCost;
         cashRial += proceeds;
         if (event.quantity === held.quantity) positions.delete(event.insCode);

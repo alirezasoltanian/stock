@@ -20,7 +20,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { formatNumberFa, formatToman } from "@/lib/format";
+import { formatToman } from "@/lib/format";
+import { formatQuantityFa, parseQuantity } from "@/lib/quantity";
 
 export type ProposalAllocationView = {
   capitalSourceId: string | null;
@@ -30,6 +31,7 @@ export type ProposalAllocationView = {
 
 export function ProposalAllocationButton({
   mode,
+  insCode,
   totalValue,
   description,
   editable,
@@ -41,6 +43,7 @@ export function ProposalAllocationButton({
   onSave,
 }: {
   mode: "quantity" | "amount";
+  insCode?: string | null;
   totalValue: string;
   description: string;
   editable: boolean;
@@ -68,11 +71,17 @@ export function ProposalAllocationButton({
   };
 
   const renderBadgeLabel = (a: ProposalAllocationView) => {
-    const formatted = a.value
-      ? mode === "quantity"
-        ? formatNumberFa(BigInt(a.value))
-        : formatToman(BigInt(a.value))
-      : "";
+    let formatted = "";
+    if (a.value) {
+      try {
+        formatted =
+          mode === "quantity"
+            ? formatQuantityFa(parseQuantity(a.value, insCode, 0n), insCode)
+            : formatToman(BigInt(a.value));
+      } catch {
+        formatted = a.value;
+      }
+    }
     return formatted ? `${a.sourceName} (${formatted})` : a.sourceName;
   };
 
@@ -110,6 +119,7 @@ export function ProposalAllocationButton({
           </DialogHeader>
           <AllocationSplitEditor
             mode={mode}
+            insCode={insCode}
             totalValue={totalValue}
             sources={localSources}
             symbolHolders={symbolHolders}

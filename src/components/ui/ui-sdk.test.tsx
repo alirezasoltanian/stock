@@ -71,6 +71,12 @@ vi.mock("@/app/(app)/portfolio-actions", () => ({
   createPortfolioAction: vi.fn(),
   setPortfolioAccountsAction: vi.fn(),
 }));
+vi.mock("@/app/(app)/capital-actions", () => ({
+  createCapitalSourceAction: vi.fn(),
+  recordBrokerTransferAction: vi.fn(),
+  recordSourceReallocationAction: vi.fn(),
+  setEntryAllocationsAction: vi.fn(),
+}));
 
 describe("shared UI SDK controls", () => {
   it("renders native form controls and keeps file inputs available", () => {
@@ -336,7 +342,7 @@ describe("shared UI SDK controls", () => {
       </div>,
     );
 
-    expect(markup).toContain("ساخت کد اتصال کانال اینباکس بله");
+    expect(markup).toContain("ساخت کد اتصال اینباکس (تلگرام / بله)");
     expect(markup).toContain("خط برش الان (/cut)");
     expect(markup).toContain("ساخت شاخهٔ جدید");
     expect(markup).toContain("تأیید و ادغام در main");

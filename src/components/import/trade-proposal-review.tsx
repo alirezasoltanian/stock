@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatNumberFa } from "@/lib/format";
+import { isCryptoInsCode } from "@/lib/quantity";
 
 import { ProposalAllocationButton, type ProposalAllocationView } from "./proposal-allocation-button";
 
@@ -99,6 +100,7 @@ function TradeRow({
         </div>
         <ProposalAllocationButton
           mode="quantity"
+          insCode={trade.insCode}
           totalValue={qtyText}
           description={`${trade.side === "buy" ? "خرید" : "فروش"} ${trade.symbol} (${trade.date})`}
           editable={editable}
@@ -163,7 +165,7 @@ function TradeRow({
           aria-label={`تعداد ${trade.symbol}`}
           value={qtyText}
           disabled={!editable || pending}
-          inputMode="numeric"
+          inputMode={isCryptoInsCode(trade.insCode) ? "decimal" : "numeric"}
           dir="ltr"
           className="text-left tabular-nums"
           onChange={(event) => setQtyText(event.target.value)}

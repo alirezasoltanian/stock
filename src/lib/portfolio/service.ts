@@ -15,6 +15,7 @@ import { attachEntryAllocationsInTx, type EntryAllocationInput } from "@/lib/cap
 import { computeFees, type FeeRateRow } from "@/lib/fees/calculate";
 import { replay, type LedgerProblem } from "@/lib/ledger/engine";
 import { rowToEvent, type LedgerEntryRow } from "@/lib/ledger/row";
+import { tradeValueRial } from "@/lib/quantity";
 
 export { rowToEvent };
 
@@ -266,7 +267,7 @@ export async function recordTrade(
     const [inst] = await ctx.db.select().from(instrument).where(eq(instrument.insCode, input.insCode));
     if (!inst) throw new Error(`Unknown instrument ${input.insCode}`);
     const fees = computeFees(
-      { market: inst.market, kind: inst.kind, side: input.side, valueRial: input.quantity * input.priceRial, on: input.date },
+      { market: inst.market, kind: inst.kind, side: input.side, valueRial: tradeValueRial(input.quantity, input.priceRial, input.insCode), on: input.date },
       await feeRows(ctx.db),
     );
     feeRial ??= fees.feeRial;

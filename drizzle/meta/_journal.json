@@ -148,6 +148,34 @@
       "when": 1798040729858,
       "tag": "0020_mcp_server_and_ai_profiles",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798215000000,
+      "tag": "0021_crypto_market",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798215001000,
+      "tag": "0022_crypto_fee_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798215002000,
+      "tag": "0023_support_watch",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798215003000,
+      "tag": "0024_market_bars",
+      "breakpoints": true
     }
   ]
 }

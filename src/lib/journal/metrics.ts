@@ -1,3 +1,5 @@
+import { quantityScale, tradeValueRial } from "@/lib/quantity";
+
 export type DecisionAction = "buy" | "sell" | "hold" | "pass";
 export type QualityRating = "good" | "bad";
 export type RuleAdherence = "followed" | "partial" | "broken";
@@ -84,28 +86,30 @@ export function tradeCapitalRisk(input: {
   stopLossRial: bigint | null | undefined;
   quantity: bigint | null | undefined;
   netWorthRial: bigint;
+  insCode?: string | null;
 }): { riskRial: bigint; riskPercent: number | null } | null {
-  const { entryPriceRial: entry, stopLossRial: stop, quantity, netWorthRial } = input;
+  const { entryPriceRial: entry, stopLossRial: stop, quantity, netWorthRial, insCode } = input;
   if (!entry || !stop || !quantity || entry <= 0n || stop <= 0n || quantity <= 0n) return null;
   const perShareRisk = abs(entry - stop);
   if (perShareRisk === 0n) return null;
-  const riskRial = perShareRisk * quantity;
+  const riskRial = tradeValueRial(quantity, perShareRisk, insCode);
   const riskPercent = netWorthRial > 0n ? (Number(riskRial) / Number(netWorthRial)) * 100 : null;
   return { riskRial, riskPercent };
 }
 
-/** Fixed-fractional share count given total equity, risk percentage, entry and stop-loss. */
+/** Fixed-fractional position size (in stored quantity units) given total equity, risk percentage, entry and stop-loss. */
 export function suggestedPositionSize(input: {
   netWorthRial: bigint;
   riskPercent: number;
   entryPriceRial: bigint;
   stopLossRial: bigint;
+  insCode?: string | null;
 }): bigint | null {
-  const { netWorthRial, riskPercent, entryPriceRial, stopLossRial } = input;
+  const { netWorthRial, riskPercent, entryPriceRial, stopLossRial, insCode } = input;
   const perShareRisk = abs(entryPriceRial - stopLossRial);
   if (netWorthRial <= 0n || !(riskPercent > 0) || perShareRisk === 0n) return null;
   const riskBudgetRial = BigInt(Math.floor((Number(netWorthRial) * riskPercent) / 100));
-  return riskBudgetRial / perShareRisk;
+  return (riskBudgetRial * quantityScale(insCode)) / perShareRisk;
 }
 
 export function processOutcomeQuadrant(processQuality: QualityRating, outcomeQuality: QualityRating): ProcessOutcomeQuadrant {

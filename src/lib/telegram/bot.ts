@@ -2,7 +2,7 @@ import type { Db } from "@/db/types";
 import type { BaleClient } from "@/lib/bale/client";
 import { notifyChannelSignalOnBale } from "@/lib/channels/alerts";
 import { ITEM_KIND_LABELS, extractForwardSource, type ExtractedForwardSource } from "@/lib/channels/engine";
-import { extractChannelSignal, type ExtractedChannelSignal } from "@/lib/channels/extract";
+import { appendAudioTranscript, extractChannelSignal, type ExtractedChannelSignal } from "@/lib/channels/extract";
 import { postLink } from "@/lib/channels/post-links";
 import {
   bindInboxChannelByCode,
@@ -263,7 +263,18 @@ export async function handleTelegramUpdate(deps: TelegramHandlerDeps, update: Te
   const ctx: WorkspaceCtx = { db: deps.db, organizationId: inbox.organizationId, userId: inbox.linkedBy };
   const extractor = deps.extractSignal ?? extractChannelSignal;
 
-  const { media, uploadMedia, mediaType } = await downloadSupportedMedia(deps, inbox.organizationId, post);
+  let media: { bytes: Uint8Array; mediaType: string; fileName?: string } | undefined;
+  let uploadMedia: (() => Promise<{ key: string }>) | undefined;
+  let mediaType: string | null = null;
+  try {
+    const downloaded = await downloadSupportedMedia(deps, inbox.organizationId, post);
+    media = downloaded.media;
+    uploadMedia = downloaded.uploadMedia;
+    mediaType = downloaded.mediaType;
+  } catch (error) {
+    if (!rawText) throw error;
+    console.warn("[telegram] media download failed, falling back to caption-only ingestion:", (error as Error).message);
+  }
   if (!rawText && !media) return;
 
   const origin = extractTelegramOrigin(post);
@@ -284,7 +295,7 @@ export async function handleTelegramUpdate(deps: TelegramHandlerDeps, update: Te
     symbols: extracted.symbols,
     primarySymbol: extracted.primarySymbol,
     summary: extracted.summary,
-    rawText,
+    rawText: appendAudioTranscript(rawText, extracted.transcript),
     uploadMedia,
     mediaType,
     entryPriceRial: extracted.entryPriceRial ? BigInt(Math.round(extracted.entryPriceRial)) : null,

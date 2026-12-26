@@ -109,11 +109,12 @@ export const instrumentKind = pgEnum("instrument_kind", [
   "etf_commodity",
   "option",
   "bond",
+  "crypto",
   "other",
 ]);
-export const markets = ["tse", "ifb", "ime", "irenex"] as const;
+export const markets = ["tse", "ifb", "ime", "irenex", "crypto"] as const;
 const marketColumn = () => text("market", { enum: markets }).notNull();
-const marketCheck = (column: unknown) => sql`${column} in ('tse', 'ifb', 'ime', 'irenex')`;
+const marketCheck = (column: unknown) => sql`${column} in ('tse', 'ifb', 'ime', 'irenex', 'crypto')`;
 
 export const instrument = pgTable(
   "instrument",

@@ -10,8 +10,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { capitalSourcesOverview } from "@/lib/capital/overview";
-import { formatJalali, formatNumberFa, formatPercent, formatRial, formatToman } from "@/lib/format";
+import { formatJalali, formatPercent, formatRial, formatToman } from "@/lib/format";
 import { liveSources } from "@/lib/market/sources";
+import { formatQuantityFa } from "@/lib/quantity";
 
 const flowLabels: Record<string, string> = {
   opening_cash: "نقد افتتاحیه",
@@ -108,7 +109,7 @@ export async function SourceDetailSection({ sourceId }: { sourceId: string }) {
                       {h.symbol}
                       {h.name && <span className="ms-2 text-xs text-muted-foreground">{h.name}</span>}
                     </TableCell>
-                    <TableCell className="text-end tabular-nums">{formatNumberFa(h.quantity)}</TableCell>
+                    <TableCell className="text-end tabular-nums">{formatQuantityFa(h.quantity, h.insCode)}</TableCell>
                     <TableCell className="text-end tabular-nums">{formatRial(h.avgPriceRial)}</TableCell>
                     <TableCell className="text-end tabular-nums">{h.priceRial !== null ? formatRial(h.priceRial) : "—"}</TableCell>
                     <TableCell className="text-end tabular-nums">{h.liquidationValueRial !== null ? formatToman(h.liquidationValueRial) : "—"}</TableCell>
@@ -141,7 +142,7 @@ export async function SourceDetailSection({ sourceId }: { sourceId: string }) {
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {acc.holdings.map((h) => (
                       <Badge key={h.insCode} variant="secondary" className="tabular-nums">
-                        {h.symbol}: {formatNumberFa(h.quantity)}
+                        {h.symbol}: {formatQuantityFa(h.quantity, h.insCode)}
                       </Badge>
                     ))}
                   </div>

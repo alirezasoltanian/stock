@@ -1,5 +1,15 @@
 import type { BaleMessage } from "@/lib/bale/client";
 
+import {
+  countTradingSessions,
+  dailyPriceBandPercent,
+  isQuoteAfterSignal,
+  isReturnPlausibleForBand,
+  marketSessionHours,
+  tehranClock,
+  type SignalInstrumentMeta,
+} from "./market-rules";
+
 export type ExtractedForwardSource = {
   externalKey: string;
   name: string;
@@ -272,6 +282,30 @@ export function evaluateBranch(input: {
   };
 }
 
+export type SignalDailyQuote = {
+  tradeDate: string;
+  closeRial: bigint;
+  lastRial: bigint;
+  yesterdayRial: bigint;
+  lowRial?: bigint | null;
+  highRial?: bigint | null;
+};
+
+export type SignalLifecycleStatus = "waiting_entry" | "awaiting_market" | "open" | "hit_target" | "hit_stop" | "closed";
+
+export type SignalEntryMode = "immediate" | "limit_below" | "limit_above";
+
+export type SignalEvaluation = {
+  status: SignalLifecycleStatus;
+  evaluated: boolean;
+  entryMode: SignalEntryMode;
+  activatedOn: string | null;
+  refPriceRial: bigint | null;
+  netReturnPercent: number | null;
+  rawReturn: number | null;
+  dailyBandPercent: number | null;
+};
+
 export type SignalScoreItem = {
   id: string;
   sourceId: string | null;
@@ -284,6 +318,15 @@ export type SignalScoreItem = {
   outcomeStatus: "open" | "hit_target" | "hit_stop" | "closed";
   outcomePriceRial: bigint | null;
   publishedAt: Date;
+  instrument?: SignalInstrumentMeta | null;
+};
+
+export type ScorecardMarketContext = {
+  /** Chronologically sorted daily quotes per normalized symbol (from price_daily). */
+  quotesBySymbol?: Map<string, SignalDailyQuote[]>;
+  /** Instrument metadata per normalized symbol for market hours and daily price bands. */
+  instrumentBySymbol?: Map<string, SignalInstrumentMeta>;
+  now?: Date;
 };
 
 export type SourceScorecard = {
@@ -293,6 +336,8 @@ export type SourceScorecard = {
   buySignals: number;
   sellSignals: number;
   evaluatedSignals: number;
+  pendingSignals: number;
+  waitingEntrySignals: number;
   hitRate: number | null;
   avgReturnPercent: number | null;
   profitFactor: number | null;
@@ -303,8 +348,307 @@ export type SourceScorecard = {
 
 const ROUND_TRIP_COST = 0.0125;
 const FLIP_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+const ENTRY_TOLERANCE = 0.005;
 
-export function computeSourceScorecards(items: SignalScoreItem[], latestPrices: Map<string, bigint>): SourceScorecard[] {
+function positivePrices(values: (bigint | null | undefined)[]): bigint[] {
+  return values.filter((v): v is bigint => v != null && v > 0n);
+}
+
+function minBigint(values: bigint[]): bigint {
+  let out = values[0];
+  for (let i = 1; i < values.length; i++) if (values[i] < out) out = values[i];
+  return out;
+}
+
+function maxBigint(values: bigint[]): bigint {
+  let out = values[0];
+  for (let i = 1; i < values.length; i++) if (values[i] > out) out = values[i];
+  return out;
+}
+
+function quoteLow(q: SignalDailyQuote): bigint {
+  const vals = positivePrices([q.lowRial, q.lastRial, q.closeRial]);
+  return vals.length > 0 ? minBigint(vals) : 0n;
+}
+
+function quoteHigh(q: SignalDailyQuote): bigint {
+  const vals = positivePrices([q.highRial, q.lastRial, q.closeRial]);
+  return vals.length > 0 ? maxBigint(vals) : 0n;
+}
+
+function computeRawSignalReturn(kind: "signal_buy" | "signal_sell", entryPriceRial: bigint, refPriceRial: bigint): number {
+  return kind === "signal_buy"
+    ? Number(refPriceRial - entryPriceRial) / Number(entryPriceRial) - ROUND_TRIP_COST
+    : Number(entryPriceRial - refPriceRial) / Number(entryPriceRial);
+}
+
+/**
+ * Evaluates a single buy/sell signal respecting Iranian market trading hours,
+ * conditional pullback/breakout entry levels (`waiting_entry`), and daily price limits (دامنه نوسان).
+ */
+export function evaluateSignalLifecycle(
+  sig: Pick<
+    SignalScoreItem,
+    "kind" | "entryPriceRial" | "outcomeStatus" | "outcomePriceRial" | "publishedAt" | "instrument" | "primarySymbol"
+  >,
+  input: {
+    quotes?: SignalDailyQuote[];
+    latestPrice?: bigint | null;
+    instrument?: SignalInstrumentMeta | null;
+    now?: Date;
+  } = {},
+): SignalEvaluation {
+  const inst = input.instrument ?? sig.instrument ?? null;
+  const now = input.now ?? new Date();
+  const band = dailyPriceBandPercent(inst);
+  const dailyBandPercent = band === null ? null : Math.round(band * 100);
+
+  if (sig.kind !== "signal_buy" && sig.kind !== "signal_sell") {
+    return {
+      status: "closed",
+      evaluated: false,
+      entryMode: "immediate",
+      activatedOn: null,
+      refPriceRial: null,
+      netReturnPercent: null,
+      rawReturn: null,
+      dailyBandPercent,
+    };
+  }
+
+  if (!sig.entryPriceRial || sig.entryPriceRial <= 0n) {
+    return {
+      status: "awaiting_market",
+      evaluated: false,
+      entryMode: "immediate",
+      activatedOn: null,
+      refPriceRial: null,
+      netReturnPercent: null,
+      rawReturn: null,
+      dailyBandPercent,
+    };
+  }
+
+  // Already resolved signal (hit_target / hit_stop / closed) with locked outcome price
+  if (sig.outcomeStatus !== "open" && sig.outcomePriceRial && sig.outcomePriceRial > 0n) {
+    const rawReturn = computeRawSignalReturn(sig.kind, sig.entryPriceRial, sig.outcomePriceRial);
+    return {
+      status: sig.outcomeStatus,
+      evaluated: true,
+      entryMode: "immediate",
+      activatedOn: tehranClock(sig.publishedAt).date,
+      refPriceRial: sig.outcomePriceRial,
+      netReturnPercent: Math.round(rawReturn * 10_000) / 100,
+      rawReturn,
+      dailyBandPercent,
+    };
+  }
+
+  const pub = tehranClock(sig.publishedAt);
+  const session = marketSessionHours(inst);
+  const sortedQuotes =
+    input.quotes && input.quotes.length > 0
+      ? [...input.quotes].toSorted((a, b) => a.tradeDate.localeCompare(b.tradeDate))
+      : null;
+
+  if (sortedQuotes) {
+    // 1. Identify market price at publication to classify immediate vs conditional pullback/breakout entry.
+    let pubQuote: SignalDailyQuote | null = null;
+    for (const q of sortedQuotes) {
+      if (q.tradeDate <= pub.date) pubQuote = q;
+      else break;
+    }
+
+    let entryMode: SignalEntryMode = "immediate";
+    if (pubQuote) {
+      let refLow: bigint | null = null;
+      let refHigh: bigint | null = null;
+
+      if (!session.trades24x7 && pubQuote.tradeDate === pub.date && !pub.isWeekend && pub.minuteOfDay < session.openMinute && pubQuote.yesterdayRial > 0n) {
+        // Posted before today's open: yesterday's close was the live reference price.
+        refLow = pubQuote.yesterdayRial;
+        refHigh = pubQuote.yesterdayRial;
+      } else if (!session.trades24x7 && pubQuote.tradeDate === pub.date && !pub.isWeekend && pub.minuteOfDay < session.closeMinute) {
+        // Posted during today's session: any price within today's range could have been traded.
+        const vals = positivePrices([pubQuote.closeRial, pubQuote.lastRial, pubQuote.yesterdayRial, pubQuote.lowRial, pubQuote.highRial]);
+        if (vals.length > 0) {
+          refLow = minBigint(vals);
+          refHigh = maxBigint(vals);
+        }
+      } else {
+        // Posted after close (or weekend / prior day quote): reference is end-of-day price.
+        const vals = positivePrices([pubQuote.closeRial, pubQuote.lastRial]);
+        if (vals.length > 0) {
+          refLow = minBigint(vals);
+          refHigh = maxBigint(vals);
+        }
+      }
+
+      if (refLow && refHigh) {
+        const entryNum = Number(sig.entryPriceRial);
+        if (entryNum < Number(refLow) * (1 - ENTRY_TOLERANCE)) {
+          entryMode = "limit_below";
+        } else if (entryNum > Number(refHigh) * (1 + ENTRY_TOLERANCE)) {
+          entryMode = "limit_above";
+        }
+      }
+    }
+
+    // 2. Collect strictly post-signal trading sessions.
+    const postQuotes = sortedQuotes.filter((q) => isQuoteAfterSignal(q.tradeDate, sig.publishedAt, inst, now));
+    if (postQuotes.length === 0) {
+      return {
+        status: entryMode === "immediate" ? "awaiting_market" : "waiting_entry",
+        evaluated: false,
+        entryMode,
+        activatedOn: null,
+        refPriceRial: null,
+        netReturnPercent: null,
+        rawReturn: null,
+        dailyBandPercent,
+      };
+    }
+
+    // 3. For conditional limit/breakout entries, verify a post-signal session actually reached the entry price.
+    let activatedOn: string | null = pub.date;
+    if (entryMode === "limit_below") {
+      const filled = postQuotes.find((q) => {
+        const low = quoteLow(q);
+        return low > 0n && low <= sig.entryPriceRial!;
+      });
+      if (!filled) {
+        return {
+          status: "waiting_entry",
+          evaluated: false,
+          entryMode,
+          activatedOn: null,
+          refPriceRial: null,
+          netReturnPercent: null,
+          rawReturn: null,
+          dailyBandPercent,
+        };
+      }
+      activatedOn = filled.tradeDate;
+    } else if (entryMode === "limit_above") {
+      const filled = postQuotes.find((q) => {
+        const high = quoteHigh(q);
+        return high > 0n && high >= sig.entryPriceRial!;
+      });
+      if (!filled) {
+        return {
+          status: "waiting_entry",
+          evaluated: false,
+          entryMode,
+          activatedOn: null,
+          refPriceRial: null,
+          netReturnPercent: null,
+          rawReturn: null,
+          dailyBandPercent,
+        };
+      }
+      activatedOn = filled.tradeDate;
+    }
+
+    const latestPost = postQuotes.at(-1)!;
+    const refPrice = latestPost.closeRial > 0n ? latestPost.closeRial : latestPost.lastRial;
+    if (refPrice <= 0n) {
+      return {
+        status: "awaiting_market",
+        evaluated: false,
+        entryMode,
+        activatedOn: null,
+        refPriceRial: null,
+        netReturnPercent: null,
+        rawReturn: null,
+        dailyBandPercent,
+      };
+    }
+
+    // 4. Daily price-limit (دامنه نوسان) guard when publication-day quote was unavailable (legacy rows).
+    if (!pubQuote && !session.trades24x7) {
+      const includeStart = !pub.isWeekend && pub.minuteOfDay < session.closeMinute;
+      const sessionsElapsed = countTradingSessions(pub.date, latestPost.tradeDate, includeStart);
+      const grossMoveAbs = Math.abs(Number(refPrice - sig.entryPriceRial) / Number(sig.entryPriceRial));
+      const actualDayMoveAbs =
+        latestPost.yesterdayRial > 0n
+          ? Math.abs(Number(refPrice - latestPost.yesterdayRial) / Number(latestPost.yesterdayRial))
+          : null;
+      if (!isReturnPlausibleForBand(grossMoveAbs, band, sessionsElapsed, actualDayMoveAbs)) {
+        return {
+          status: "waiting_entry",
+          evaluated: false,
+          entryMode: refPrice > sig.entryPriceRial ? "limit_below" : "limit_above",
+          activatedOn: null,
+          refPriceRial: null,
+          netReturnPercent: null,
+          rawReturn: null,
+          dailyBandPercent,
+        };
+      }
+    }
+
+    const rawReturn = computeRawSignalReturn(sig.kind, sig.entryPriceRial, refPrice);
+    return {
+      status: "open",
+      evaluated: true,
+      entryMode,
+      activatedOn,
+      refPriceRial: refPrice,
+      netReturnPercent: Math.round(rawReturn * 10_000) / 100,
+      rawReturn,
+      dailyBandPercent,
+    };
+  }
+
+  // Fallback when caller only passed a latest price map without daily quote history.
+  const latestPrice = input.latestPrice ?? null;
+  if (!latestPrice || latestPrice <= 0n) {
+    return {
+      status: "awaiting_market",
+      evaluated: false,
+      entryMode: "immediate",
+      activatedOn: null,
+      refPriceRial: null,
+      netReturnPercent: null,
+      rawReturn: null,
+      dailyBandPercent,
+    };
+  }
+
+  const cur = tehranClock(now);
+  if (!session.trades24x7 && cur.date === pub.date) {
+    if (pub.isWeekend || pub.minuteOfDay >= session.closeMinute || cur.minuteOfDay < session.closeMinute) {
+      return {
+        status: "awaiting_market",
+        evaluated: false,
+        entryMode: "immediate",
+        activatedOn: null,
+        refPriceRial: null,
+        netReturnPercent: null,
+        rawReturn: null,
+        dailyBandPercent,
+      };
+    }
+  }
+
+  const rawReturn = computeRawSignalReturn(sig.kind, sig.entryPriceRial, latestPrice);
+  return {
+    status: "open",
+    evaluated: true,
+    entryMode: "immediate",
+    activatedOn: pub.date,
+    refPriceRial: latestPrice,
+    netReturnPercent: Math.round(rawReturn * 10_000) / 100,
+    rawReturn,
+    dailyBandPercent,
+  };
+}
+
+export function computeSourceScorecards(
+  items: SignalScoreItem[],
+  latestPrices: Map<string, bigint>,
+  market?: ScorecardMarketContext,
+): SourceScorecard[] {
   const bySource = new Map<string, { name: string; signals: SignalScoreItem[] }>();
   for (const item of items) {
     if ((item.kind !== "signal_buy" && item.kind !== "signal_sell") || !item.sourceId) continue;
@@ -313,12 +657,15 @@ export function computeSourceScorecards(items: SignalScoreItem[], latestPrices: 
     bySource.set(item.sourceId, bucket);
   }
 
+  const now = market?.now ?? new Date();
   const cards: SourceScorecard[] = [];
   for (const [sourceId, bucket] of bySource) {
     let buySignals = 0;
     let sellSignals = 0;
     let wins = 0;
     let evaluated = 0;
+    let pendingSignals = 0;
+    let waitingEntrySignals = 0;
     let returnSum = 0;
     let grossWin = 0;
     let grossLoss = 0;
@@ -344,20 +691,23 @@ export function computeSourceScorecards(items: SignalScoreItem[], latestPrices: 
         lastBySymbol.set(sig.primarySymbol, { kind: sig.kind, at: sig.publishedAt.getTime() });
       }
 
-      const refPrice = sig.outcomePriceRial ?? (sig.primarySymbol ? latestPrices.get(sig.primarySymbol) : null) ?? null;
-      if (sig.entryPriceRial && sig.entryPriceRial > 0n && refPrice && refPrice > 0n) {
-        const rawReturn =
-          sig.kind === "signal_buy"
-            ? Number(refPrice - sig.entryPriceRial) / Number(sig.entryPriceRial) - ROUND_TRIP_COST
-            : Number(sig.entryPriceRial - refPrice) / Number(sig.entryPriceRial);
+      const quotes = sig.primarySymbol ? market?.quotesBySymbol?.get(sig.primarySymbol) : undefined;
+      const latestPrice = sig.primarySymbol ? latestPrices.get(sig.primarySymbol) ?? null : null;
+      const inst = sig.instrument ?? (sig.primarySymbol ? market?.instrumentBySymbol?.get(sig.primarySymbol) ?? null : null);
+
+      const ev = evaluateSignalLifecycle(sig, { quotes, latestPrice, instrument: inst, now });
+      if (ev.evaluated && ev.rawReturn !== null) {
         evaluated++;
-        returnSum += rawReturn;
-        if (rawReturn > 0) {
+        returnSum += ev.rawReturn;
+        if (ev.rawReturn > 0) {
           wins++;
-          grossWin += rawReturn;
+          grossWin += ev.rawReturn;
         } else {
-          grossLoss += Math.abs(rawReturn);
+          grossLoss += Math.abs(ev.rawReturn);
         }
+      } else {
+        pendingSignals++;
+        if (ev.status === "waiting_entry") waitingEntrySignals++;
       }
     }
 
@@ -368,6 +718,8 @@ export function computeSourceScorecards(items: SignalScoreItem[], latestPrices: 
       buySignals,
       sellSignals,
       evaluatedSignals: evaluated,
+      pendingSignals,
+      waitingEntrySignals,
       hitRate: evaluated > 0 ? Math.round((wins / evaluated) * 1000) / 1000 : null,
       avgReturnPercent: evaluated > 0 ? Math.round((returnSum / evaluated) * 10000) / 100 : null,
       profitFactor: grossLoss > 0 ? Math.round((grossWin / grossLoss) * 100) / 100 : grossWin > 0 ? 99 : null,
@@ -377,7 +729,7 @@ export function computeSourceScorecards(items: SignalScoreItem[], latestPrices: 
     });
   }
 
-  return cards.toSorted((a, b) => (b.avgReturnPercent ?? -999) - (a.avgReturnPercent ?? -999));
+  return cards.toSorted((a, b) => (b.avgReturnPercent ?? -999) - (a.avgReturnPercent ?? -999) || b.totalSignals - a.totalSignals);
 }
 
 export type ConsensusAlert = {

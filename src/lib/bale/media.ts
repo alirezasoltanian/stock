@@ -55,11 +55,12 @@ async function tryGatewayTranscription(
   form.set("model", model);
   form.set("language", "fa");
 
+  const timeoutMs = bytes.byteLength >= 3 * 1024 * 1024 ? 90_000 : 60_000;
   const response = await fetchImpl(`${baseURL.replace(/\/+$/, "")}/audio/transcriptions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`Transcription endpoint failed (${response.status})`);
@@ -88,6 +89,7 @@ async function understandAudioViaChatCompletions(
     ? `کپشن کاربر: ${caption}\nپیام صوتی را بشنو و دقیق بنویس.`
     : "پیام صوتی کاربر را بشنو و دقیق بنویس.";
 
+  const timeoutMs = bytes.byteLength >= 3 * 1024 * 1024 ? 120_000 : 60_000;
   const response = await fetchImpl(`${baseURL.replace(/\/+$/, "")}/chat/completions`, {
     method: "POST",
     headers: {
@@ -113,7 +115,7 @@ async function understandAudioViaChatCompletions(
         },
       ],
     }),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");

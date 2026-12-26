@@ -281,4 +281,92 @@ describe("Telegram inbox bot router and cross-platform Bale unification", () => 
     expect(tg.sent.at(-1)?.text).toMatch(/✅ ثبت شد/);
     expect(tg.sent.at(-1)?.replyToMessageId).toBe(21);
   });
+
+  it("persists voice transcript into rawText and falls back to caption when media download fails", async () => {
+    const tg = makeMockTelegram();
+    const deps: TelegramHandlerDeps = {
+      db: ctx.db,
+      telegram: tg.client,
+      sources,
+      storagePut: async ({ fileName }) => ({ key: `org/2026/12/${fileName}` }),
+      extractSignal: async () => ({
+        kind: "analysis",
+        symbols: ["دجابر", "دبالک"],
+        primarySymbol: "دجابر",
+        entryPriceRial: null,
+        targetPriceRial: null,
+        stopLossRial: null,
+        summary: "تحلیل بنیادی دجابر و دبالک",
+        transcript: "متن کامل پیاده‌شده از ویس موسوی درباره دجابر و دبالک.",
+      }),
+    };
+
+    await handleTelegramUpdate(deps, {
+      update_id: 10,
+      channel_post: {
+        message_id: 30,
+        chat: { id: -100888, type: "channel", title: "اینباکس تلگرام من" },
+        forward_origin: {
+          type: "channel",
+          date: 1700000200,
+          chat: { id: -100777888, type: "channel", title: "Eco finance|موسوی|", username: "ecomousavi" },
+          message_id: 900,
+        },
+        caption: "۱۰ نماد بنیادی: دجابر",
+        voice: { file_id: "voice-mousavi", mime_type: "audio/ogg", duration: 627 },
+      },
+    });
+
+    const [savedVoice] = await ctx.db
+      .select()
+      .from(channelItem)
+      .where(eq(channelItem.dedupeKey, "tg:-100777888:900"));
+    expect(savedVoice?.rawText).toContain("۱۰ نماد بنیادی: دجابر");
+    expect(savedVoice?.rawText).toContain("[متن پیوست صوتی]:");
+    expect(savedVoice?.rawText).toContain("متن کامل پیاده‌شده از ویس موسوی");
+
+    // If media download throws (e.g. >15MB or timeout), caption-only ingestion still succeeds instead of dropping the post
+    const failingTg = makeMockTelegram();
+    failingTg.client.downloadFile = async () => {
+      throw new Error("Telegram file exceeds maximum allowed size.");
+    };
+    await handleTelegramUpdate(
+      {
+        ...deps,
+        telegram: failingTg.client,
+        extractSignal: async () => ({
+          kind: "analysis",
+          symbols: ["فولاد"],
+          primarySymbol: "فولاد",
+          entryPriceRial: null,
+          targetPriceRial: null,
+          stopLossRial: null,
+          summary: "تحلیل فولاد از کپشن",
+        }),
+      },
+      {
+        update_id: 11,
+        channel_post: {
+          message_id: 31,
+          chat: { id: -100888, type: "channel", title: "اینباکس تلگرام من" },
+          forward_origin: {
+            type: "channel",
+            date: 1700000300,
+            chat: { id: -100777888, type: "channel", title: "Eco finance|موسوی|", username: "ecomousavi" },
+            message_id: 901,
+          },
+          caption: "کپشن مهم فولاد همراه با فایل خیلی حجیم",
+          voice: { file_id: "huge-voice", mime_type: "audio/ogg", duration: 1800 },
+        },
+      },
+    );
+
+    const [savedFallback] = await ctx.db
+      .select()
+      .from(channelItem)
+      .where(eq(channelItem.dedupeKey, "tg:-100777888:901"));
+    expect(savedFallback).toBeDefined();
+    expect(savedFallback?.rawText).toBe("کپشن مهم فولاد همراه با فایل خیلی حجیم");
+    expect(savedFallback?.mediaFileKey).toBeNull();
+  });
 });

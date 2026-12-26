@@ -163,7 +163,9 @@ export default async function ChannelsPage() {
           <CardTitle className="flex items-center gap-2">
             <AwardIcon className="size-4" /> کارنامهٔ کانال‌ها و تحلیلگران
           </CardTitle>
-          <CardDescription>ارزیابی خالص سیگنال‌ها (با کسر کارمزد واقعی بورس ایران) مستقل از نقدینگی سبد شما.</CardDescription>
+          <CardDescription>
+            ارزیابی خالص سیگنال‌های فعال پس از بسته شدن بازار (با کسر کارمزد واقعی بورس ایران)؛ سیگنال‌های تازه یا در انتظار رسیدن به قیمت ورود تا فعال شدن در امتیاز لحاظ نمی‌شوند.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           {dash.scorecards.length === 0 ? (
@@ -185,7 +187,17 @@ export default async function ChannelsPage() {
                 {dash.scorecards.map((card) => (
                   <TableRow key={card.sourceId}>
                     <TableCell className="font-medium">{card.sourceName}</TableCell>
-                    <TableCell className="text-end tabular-nums">{formatNumberFa(card.totalSignals)}</TableCell>
+                    <TableCell className="text-end tabular-nums">
+                      <div>{formatNumberFa(card.totalSignals)}</div>
+                      {card.pendingSignals > 0 && (
+                        <div className="text-[11px] text-muted-foreground">
+                          {formatNumberFa(card.evaluatedSignals)} ارزیابی‌شده ·{" "}
+                          {card.waitingEntrySignals === card.pendingSignals
+                            ? `${formatNumberFa(card.waitingEntrySignals)} در انتظار ورود`
+                            : `${formatNumberFa(card.pendingSignals)} در انتظار`}
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-end tabular-nums">
                       {card.hitRate === null ? "—" : `${Math.round(card.hitRate * 100).toLocaleString("fa-IR")}٪`}
                     </TableCell>
@@ -229,9 +241,15 @@ export default async function ChannelsPage() {
                     </Badge>
                     {item.primarySymbol && <span className="font-semibold">{item.primarySymbol}</span>}
                     <Badge variant="outline">{item.sourceName}</Badge>
-                    {item.outcomeStatus !== "open" && (
-                      <Badge variant={item.outcomeStatus === "hit_target" ? "secondary" : "destructive"}>
-                        {item.outcomeStatus === "hit_target" ? "به تارگت رسید" : "حد ضرر خورد"}
+                    {item.evaluation?.status === "hit_target" && <Badge variant="secondary">به تارگت رسید</Badge>}
+                    {item.evaluation?.status === "hit_stop" && <Badge variant="destructive">حد ضرر خورد</Badge>}
+                    {item.evaluation?.status === "closed" && <Badge variant="outline">بسته‌شده</Badge>}
+                    {item.evaluation?.status === "waiting_entry" && <Badge variant="outline">در انتظار ورود</Badge>}
+                    {item.evaluation?.status === "awaiting_market" && <Badge variant="outline">در انتظار بازار</Badge>}
+                    {item.evaluation?.status === "open" && item.evaluation.netReturnPercent !== null && (
+                      <Badge variant={item.evaluation.netReturnPercent >= 0 ? "secondary" : "destructive"} dir="ltr" className="tabular-nums">
+                        {item.evaluation.netReturnPercent > 0 ? "+" : ""}
+                        {item.evaluation.netReturnPercent.toLocaleString("fa-IR")}٪
                       </Badge>
                     )}
                   </div>

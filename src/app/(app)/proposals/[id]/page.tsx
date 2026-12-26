@@ -24,6 +24,7 @@ import { buildPortfolioRuleSnapshot, listPersonalRules } from "@/lib/journal/ser
 import { liveSources } from "@/lib/market/sources";
 import { listAccounts } from "@/lib/portfolio/service";
 import { getProposal } from "@/lib/proposals/service";
+import { formatQuantityFa, formatQuantityPlain, isCryptoInsCode, tradeValueRial } from "@/lib/quantity";
 
 export const metadata: Metadata = { title: "بازبینی پیشنهاد" };
 
@@ -49,7 +50,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
   const holdersByInsCode = Object.fromEntries(
     Object.entries(capitalSnap.holdersByInsCode).map(([code, list]) => [
       code,
-      list.map((h) => ({ sourceId: h.sourceId, name: h.name, isUnallocated: h.isUnallocated, quantity: h.quantity.toString() })),
+      list.map((h) => ({ sourceId: h.sourceId, name: h.name, isUnallocated: h.isUnallocated, quantity: formatQuantityPlain(h.quantity, code) })),
     ]),
   );
   const account = accountById.get(item.payload.accountId);
@@ -108,8 +109,9 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
     const fromAcc = accountById.get(payload.fromAccountId);
     const toAcc = payload.toAccountId ? accountById.get(payload.toAccountId) : undefined;
     const isShare = payload.transferKind === "broker_share" || payload.transferKind === "source_share";
+    const unitWord = isCryptoInsCode(payload.insCode) ? "واحد" : "سهم";
     const assetSummary = isShare
-      ? `${formatNumberFa(payload.quantity ?? 0n)} سهم ${payload.symbol || payload.insCode || ""}`
+      ? `${formatQuantityFa(payload.quantity ?? 0n, payload.insCode)} ${unitWord} ${payload.symbol || payload.insCode || ""}`
       : formatToman(payload.amountRial ?? 0n);
 
     return (
@@ -135,7 +137,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
                 toSource: payload.toSourceId ? (sourceNameById.get(payload.toSourceId) ?? payload.toSourceName) : payload.toSourceName || null,
                 allocations: payload.allocations.map((a) => {
                   const label = (a.capitalSourceId ? sourceNameById.get(a.capitalSourceId) : null) ?? a.sourceName;
-                  const amount = a.quantity ? `${formatNumberFa(a.quantity)} سهم` : a.amountRial ? formatToman(a.amountRial) : "";
+                  const amount = a.quantity ? `${formatQuantityFa(a.quantity, payload.insCode)} ${unitWord}` : a.amountRial ? formatToman(a.amountRial) : "";
                   return amount ? `${label} (${amount})` : label;
                 }),
                 note: payload.note,
@@ -208,8 +210,12 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
 
   if (item.kind === "trade_import") {
     const included = item.payload.trades.filter((trade) => !trade.excluded);
-    const buyValue = included.filter((trade) => trade.side === "buy").reduce((sum, trade) => sum + trade.quantity * trade.priceRial, 0n);
-    const sellValue = included.filter((trade) => trade.side === "sell").reduce((sum, trade) => sum + trade.quantity * trade.priceRial, 0n);
+    const buyValue = included
+      .filter((trade) => trade.side === "buy")
+      .reduce((sum, trade) => sum + tradeValueRial(trade.quantity, trade.priceRial, trade.insCode), 0n);
+    const sellValue = included
+      .filter((trade) => trade.side === "sell")
+      .reduce((sum, trade) => sum + tradeValueRial(trade.quantity, trade.priceRial, trade.insCode), 0n);
 
     const ruleAlerts: { key: string; symbol: string; title: string; severity: "warn" | "hard"; status: "fail" | "needs_check"; message: string }[] = [];
     if (status === "pending" && included.length > 0) {
@@ -313,13 +319,13 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
                 candidates: trade.candidates,
                 side: trade.side,
                 date: isoToJalali(trade.date),
-                quantity: trade.quantity.toString(),
+                quantity: formatQuantityPlain(trade.quantity, trade.insCode),
                 priceRial: trade.priceRial.toString(),
                 strategyTags: trade.strategyTags.join("، "),
                 allocations: trade.allocations.map((a) => ({
                   capitalSourceId: a.capitalSourceId,
                   sourceName: (a.capitalSourceId ? sourceNameById.get(a.capitalSourceId) : null) ?? a.sourceName,
-                  value: a.quantity?.toString() ?? "",
+                  value: a.quantity !== null ? formatQuantityPlain(a.quantity, trade.insCode) : "",
                 })),
                 note: trade.note,
                 checkWarning: trade.checkWarning,
@@ -388,7 +394,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
               insCode: position.insCode,
               name: position.name,
               candidates: position.candidates,
-              quantity: formatNumberFa(position.quantity),
+              quantity: formatQuantityFa(position.quantity, position.insCode),
               avgPrice: formatRial(position.avgPriceRial),
               cost: formatToman(position.costRial),
               checkWarning: position.checkWarning,

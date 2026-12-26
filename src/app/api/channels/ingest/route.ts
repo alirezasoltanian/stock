@@ -9,7 +9,7 @@ import { member, organization } from "@/db/schema";
 import { createBaleClient } from "@/lib/bale/client";
 import { notifyChannelSignalOnBale } from "@/lib/channels/alerts";
 import { extractForwardSource } from "@/lib/channels/engine";
-import { extractChannelSignal } from "@/lib/channels/extract";
+import { appendAudioTranscript, extractChannelSignal } from "@/lib/channels/extract";
 import { ingestChannelItem, makeDedupeKey } from "@/lib/channels/service";
 import { liveSources } from "@/lib/market/sources";
 import type { WorkspaceCtx } from "@/lib/portfolio/service";
@@ -136,7 +136,7 @@ export async function POST(request: Request) {
     symbols: extracted.symbols,
     primarySymbol: extracted.primarySymbol,
     summary: extracted.summary,
-    rawText,
+    rawText: appendAudioTranscript(rawText, extracted.transcript),
     uploadMedia,
     mediaType,
     entryPriceRial: extracted.entryPriceRial ? BigInt(Math.round(extracted.entryPriceRial)) : null,

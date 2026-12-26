@@ -9,7 +9,7 @@ import { notifyChannelSignalOnBale } from "@/lib/channels/alerts";
 import { baleCitations, feedSources, type FeedSource } from "@/lib/channels/citations";
 import { postLink } from "@/lib/channels/post-links";
 import { ITEM_KIND_LABELS, extractForwardSource } from "@/lib/channels/engine";
-import { extractChannelSignal, type ExtractedChannelSignal } from "@/lib/channels/extract";
+import { appendAudioTranscript, extractChannelSignal, type ExtractedChannelSignal } from "@/lib/channels/extract";
 import {
   applySignalToBranch,
   bindInboxChannelByCode,
@@ -901,7 +901,7 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
         symbols: extracted.symbols,
         primarySymbol: extracted.primarySymbol,
         summary: extracted.summary,
-        rawText: saveText,
+        rawText: appendAudioTranscript(saveText, extracted.transcript),
         uploadMedia,
         mediaType,
         entryPriceRial: extracted.entryPriceRial ? BigInt(Math.round(extracted.entryPriceRial)) : null,
@@ -1245,23 +1245,28 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
 
   const photo = post.photo?.at(-1);
   const audio = post.voice ?? post.audio;
-  if (photo) {
-    const file = await deps.bale.downloadFile(photo.file_id, { fileName: "channel-photo.jpg", mediaType: "image/jpeg" });
-    uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-    media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
-    mediaType = file.mediaType;
-  } else if (audio) {
-    const file = await deps.bale.downloadFile(audio.file_id, { fileName: "channel-voice.ogg", mediaType: audio.mime_type ?? "audio/ogg" });
-    uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-    media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
-    mediaType = file.mediaType;
-  } else if (post.document) {
-    const file = await deps.bale.downloadFile(post.document.file_id, { fileName: post.document.file_name, mediaType: post.document.mime_type });
-    uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
-    if (file.mediaType.startsWith("image/") || file.mediaType === "application/pdf" || file.mediaType.startsWith("audio/")) {
+  try {
+    if (photo) {
+      const file = await deps.bale.downloadFile(photo.file_id, { fileName: "channel-photo.jpg", mediaType: "image/jpeg" });
+      uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
       media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
+      mediaType = file.mediaType;
+    } else if (audio) {
+      const file = await deps.bale.downloadFile(audio.file_id, { fileName: "channel-voice.ogg", mediaType: audio.mime_type ?? "audio/ogg" });
+      uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
+      media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
+      mediaType = file.mediaType;
+    } else if (post.document) {
+      const file = await deps.bale.downloadFile(post.document.file_id, { fileName: post.document.file_name, mediaType: post.document.mime_type });
+      uploadMedia = () => storagePut({ workspaceId: inbox.organizationId, fileName: file.fileName, contentType: file.mediaType, body: file.bytes });
+      if (file.mediaType.startsWith("image/") || file.mediaType === "application/pdf" || file.mediaType.startsWith("audio/")) {
+        media = { bytes: file.bytes, mediaType: file.mediaType, fileName: file.fileName };
+      }
+      mediaType = file.mediaType;
     }
-    mediaType = file.mediaType;
+  } catch (error) {
+    if (!rawText) throw error;
+    console.warn("[bale] channel media download failed, falling back to caption-only ingestion:", (error as Error).message);
   }
 
   if (!rawText && !media) return;
@@ -1284,7 +1289,7 @@ async function handleChannelPost(deps: BaleHandlerDeps, post: BaleMessage) {
     symbols: extracted.symbols,
     primarySymbol: extracted.primarySymbol,
     summary: extracted.summary,
-    rawText,
+    rawText: appendAudioTranscript(rawText, extracted.transcript),
     uploadMedia,
     mediaType,
     entryPriceRial: extracted.entryPriceRial ? BigInt(Math.round(extracted.entryPriceRial)) : null,

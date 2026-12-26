@@ -24,11 +24,12 @@ import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { accountCapitalSnapshot } from "@/lib/capital/overview";
 import { isoToJalali, tehranDate } from "@/lib/dates";
-import { formatJalali, formatNumberFa, formatRial, formatToman } from "@/lib/format";
+import { formatJalali, formatRial, formatToman } from "@/lib/format";
 import { liveSources } from "@/lib/market/sources";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { listAccounts, loadEntries } from "@/lib/portfolio/service";
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
+import { formatQuantityFa, formatQuantityPlain } from "@/lib/quantity";
 
 export const metadata: Metadata = { title: "حساب" };
 
@@ -83,7 +84,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
   const holdersByInsCode: Record<string, SymbolHolderOption[]> = Object.fromEntries(
     Object.entries(capitalSnap.holdersByInsCode).map(([code, list]) => [
       code,
-      list.map((h) => ({ sourceId: h.sourceId, name: h.name, isUnallocated: h.isUnallocated, quantity: h.quantity.toString() })),
+      list.map((h) => ({ sourceId: h.sourceId, name: h.name, isUnallocated: h.isUnallocated, quantity: formatQuantityPlain(h.quantity, code) })),
     ]),
   );
   const activeAccountSources = capitalSnap.sources.filter((s) => s.cashRial !== 0n || s.holdings.length > 0);
@@ -205,7 +206,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                       <div className="mt-2 flex flex-wrap gap-1">
                         {src.holdings.map((h) => (
                           <Badge key={h.insCode} variant="secondary" className="text-xs tabular-nums">
-                            {h.symbol}: {formatNumberFa(h.quantity)}
+                            {h.symbol}: {formatQuantityFa(h.quantity, h.insCode)}
                           </Badge>
                         ))}
                       </div>
@@ -249,7 +250,9 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                     entry.kind === "sell" ||
                     entry.kind === "bonus_issue" ||
                     ((entry.kind === "transfer_out" || entry.kind === "transfer_in") && Boolean(entry.insCode));
-                  const allocTotal = isPosEntry ? entry.quantity?.toString() ?? "" : entry.amountRial?.toString() ?? "";
+                  const allocTotal = isPosEntry
+                    ? (entry.quantity ? formatQuantityPlain(entry.quantity, entry.insCode) : "")
+                    : (entry.amountRial?.toString() ?? "");
                   return (
                     <TableRow key={entry.id} className={isReversed ? "text-muted-foreground line-through" : undefined}>
                       <TableCell className="tabular-nums">{formatJalali(entry.occurredOn)}</TableCell>
@@ -260,7 +263,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                             {alloc.name}
                             {entryAllocs.length > 1 && (
                               <span className="ms-1 tabular-nums">
-                                ({alloc.quantity !== null ? formatNumberFa(alloc.quantity) : alloc.amountRial !== null ? formatToman(alloc.amountRial) : ""})
+                                ({alloc.quantity !== null ? formatQuantityFa(alloc.quantity, entry.insCode) : alloc.amountRial !== null ? formatToman(alloc.amountRial) : ""})
                               </span>
                             )}
                           </Badge>
@@ -272,7 +275,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                         ))}
                       </TableCell>
                       <TableCell>{symbol}</TableCell>
-                      <TableCell className="text-end tabular-nums">{entry.quantity ? formatNumberFa(entry.quantity) : ""}</TableCell>
+                      <TableCell className="text-end tabular-nums">{entry.quantity ? formatQuantityFa(entry.quantity, entry.insCode) : ""}</TableCell>
                       <TableCell className="text-end tabular-nums">{entry.priceRial ? formatRial(entry.priceRial) : ""}</TableCell>
                       <TableCell className="text-end tabular-nums">
                         {entry.amountRial !== null && formatToman(entry.amountRial)}
@@ -288,12 +291,13 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                               entryId={entry.id}
                               accountId={id}
                               mode={isPosEntry ? "quantity" : "amount"}
+                              insCode={entry.insCode}
                               totalValue={allocTotal}
                               description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`}
                               sources={sourceOptions}
                               initialSlices={entryAllocs.map((a) => ({
                                 sourceId: a.sourceId,
-                                quantity: a.quantity?.toString() ?? null,
+                                quantity: a.quantity !== null ? formatQuantityPlain(a.quantity, entry.insCode) : null,
                                 amountRial: a.amountRial?.toString() ?? null,
                               }))}
                             />

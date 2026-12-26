@@ -13,17 +13,21 @@ vi.mock("@/db", () => ({
     }),
   },
 }));
-vi.mock("@/lib/channels/extract", () => ({
-  extractChannelSignal: vi.fn<() => Promise<unknown>>(async () => ({
-    kind: "analysis",
-    symbols: ["فولاد"],
-    primarySymbol: "فولاد",
-    entryPriceRial: null,
-    targetPriceRial: null,
-    stopLossRial: null,
-    summary: "تحلیل فولاد ثبت شد.",
-  })),
-}));
+vi.mock("@/lib/channels/extract", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/channels/extract")>();
+  return {
+    ...actual,
+    extractChannelSignal: vi.fn<() => Promise<unknown>>(async () => ({
+      kind: "analysis",
+      symbols: ["فولاد"],
+      primarySymbol: "فولاد",
+      entryPriceRial: null,
+      targetPriceRial: null,
+      stopLossRial: null,
+      summary: "تحلیل فولاد ثبت شد.",
+    })),
+  };
+});
 vi.mock("@/lib/channels/service", () => ({
   ingestChannelItem: vi.fn<() => Promise<unknown>>(async () => ({
     duplicate: false,

@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm";
 
 import { capitalSource } from "@/db/schema";
-import { formatNumberFa, formatToman } from "@/lib/format";
+import { formatToman } from "@/lib/format";
 import type { WorkspaceCtx } from "@/lib/portfolio/service";
+import { formatQuantityFa, tradeValueRial } from "@/lib/quantity";
 
 import { loadCapitalEntriesForAccounts } from "./allocations";
 import {
@@ -149,7 +150,7 @@ export async function inferTradeBatchAllocations<
       const capState = replayCapital(upToDate, simAllocations, priorReallocs);
 
       if (trade.side === "buy") {
-        const estimatedCost = trade.quantity * trade.priceRial + (trade.feeRial ?? 0n);
+        const estimatedCost = tradeValueRial(trade.quantity, trade.priceRial, trade.insCode) + (trade.feeRial ?? 0n);
         const inferred = inferCashSourceFromState(capState, accountId, estimatedCost, { allowFeeTolerance: true });
         if (inferred.status === "inferred") {
           const sourceName = labelOf(inferred.sourceId);
@@ -170,7 +171,7 @@ export async function inferTradeBatchAllocations<
         } else if (inferred.status === "ambiguous") {
           const candidates = inferred.candidates.map((c) => ({ name: labelOf(c.sourceId), quantity: c.quantity }));
           ambiguous.push({ symbol: trade.symbol, side: "sell", candidates });
-          const summary = candidates.map((c) => `${c.name} (${formatNumberFa(c.quantity)} سهم)`).join("، ");
+          const summary = candidates.map((c) => `${c.name} (${formatQuantityFa(c.quantity, trade.insCode)})`).join("، ");
           warnings.push(`نماد ${trade.symbol} بین چند منبع تقسیم شده (${summary})؛ پیش از تأیید مشخص کنید فروش از کدام منبع باشد.`);
         }
       }
