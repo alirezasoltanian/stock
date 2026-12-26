@@ -9,14 +9,18 @@ import { extractForwardSource, type BranchAllocationMode } from "@/lib/channels/
 import {
   applySignalToBranch,
   deleteBranch,
+  deleteChannelItemPick,
   forkBranchFromMain,
   ingestChannelItem,
   makeDedupeKey,
   mergeSignalToMainProposal,
+  promoteChannelItemPicks,
+  setChannelItemPickActive,
   unlinkInboxChannel,
   updateContextCursor,
   type ContextMode,
 } from "@/lib/channels/service";
+import type { PickStance } from "@/lib/channels/picks-engine";
 import { liveSources } from "@/lib/market/sources";
 import { formInteger } from "@/lib/portfolio/input";
 
@@ -88,13 +92,21 @@ const pasteSignalSchema = z.object({
   entryPriceRial: z.string().optional(),
   targetPriceRial: z.string().optional(),
   stopLossRial: z.string().optional(),
+  trackAsWatchlist: z.boolean().optional(),
+  pickStance: z.enum(["bullish", "bearish"]).optional(),
 });
+
+function splitSymbols(raw: string): string[] {
+  return [...new Set(raw.split(/[,،\n\s]+/).map((s) => s.trim()).filter(Boolean))];
+}
 
 export async function pasteChannelSignalAction(input: z.input<typeof pasteSignalSchema>): Promise<ChannelActionResult> {
   try {
     const { ctx } = await workspaceCtx({ portfolio: ["write"] });
     const data = pasteSignalSchema.parse(input);
     const raw = data.rawText?.trim() || data.summary;
+    const symbols = splitSymbols(data.symbol);
+    if (symbols.length === 0) return { ok: false, error: "حداقل یک نماد معتبر وارد کنید." };
     const source = data.sourceName?.trim()
       ? {
           externalKey: `manual:${data.sourceName.trim().toLowerCase()}`,
@@ -104,12 +116,18 @@ export async function pasteChannelSignalAction(input: z.input<typeof pasteSignal
         }
       : extractForwardSource({ text: raw });
 
+    const stance: PickStance = data.pickStance ?? (data.kind === "signal_sell" ? "bearish" : "bullish");
+    const shouldAddPicks = data.trackAsWatchlist || (data.kind === "analysis" && symbols.length > 1);
+
     await ingestChannelItem(ctx, liveSources, {
-      dedupeKey: makeDedupeKey({ text: `${source.externalKey}:${data.symbol}:${raw}:${Date.now()}` }),
+      dedupeKey: makeDedupeKey({ text: `${source.externalKey}:${symbols.join(",")}:${raw}:${Date.now()}` }),
       source,
       kind: data.kind,
-      symbols: [data.symbol],
-      primarySymbol: data.symbol,
+      symbols,
+      primarySymbol: symbols[0],
+      ...(shouldAddPicks
+        ? { picks: symbols.map((sym) => ({ symbol: sym, stance, origin: "manual" as const })) }
+        : {}),
       summary: data.summary,
       rawText: raw,
       entryPriceRial: optionalBigint(data.entryPriceRial),
@@ -117,6 +135,66 @@ export async function pasteChannelSignalAction(input: z.input<typeof pasteSignal
       stopLossRial: optionalBigint(data.stopLossRial),
     });
     revalidatePath("/channels");
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function promoteChannelPicksAction(input: {
+  itemId: string;
+  symbols: string[];
+  stance: PickStance;
+  note?: string;
+}): Promise<ChannelActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const itemId = z.uuid().parse(input.itemId);
+    const stance = z.enum(["bullish", "bearish"]).parse(input.stance);
+    const symbols = z.array(z.string().trim().min(1)).min(1).max(40).parse(input.symbols);
+    await promoteChannelItemPicks(ctx, liveSources, {
+      itemId,
+      symbols,
+      stance,
+      note: input.note,
+    });
+    revalidatePath("/channels");
+    revalidatePath(`/channels/posts/${itemId}`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function toggleChannelPickActiveAction(input: {
+  pickId: string;
+  itemId: string;
+  active: boolean;
+}): Promise<ChannelActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const pickId = z.uuid().parse(input.pickId);
+    const itemId = z.uuid().parse(input.itemId);
+    await setChannelItemPickActive(ctx, pickId, z.boolean().parse(input.active));
+    revalidatePath("/channels");
+    revalidatePath(`/channels/posts/${itemId}`);
+    return { ok: true };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function deleteChannelPickAction(input: {
+  pickId: string;
+  itemId: string;
+}): Promise<ChannelActionResult> {
+  try {
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
+    const pickId = z.uuid().parse(input.pickId);
+    const itemId = z.uuid().parse(input.itemId);
+    await deleteChannelItemPick(ctx, pickId);
+    revalidatePath("/channels");
+    revalidatePath(`/channels/posts/${itemId}`);
     return { ok: true };
   } catch (error) {
     return failure(error);

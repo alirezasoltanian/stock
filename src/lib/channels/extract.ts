@@ -5,21 +5,38 @@ import { modelFor, modelFromConfig, type AiProviderRuntimeConfig } from "@/lib/a
 import { understandBaleAudio } from "@/lib/bale/media";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 
+export const extractedChannelPick = z.object({
+  symbol: z.string().describe("Standard Iranian stock/ETF Persian ticker (e.g. فولاد, دالبر, فملی)"),
+  stance: z
+    .enum(["bullish", "bearish"])
+    .describe("'bullish' if recommended or highlighted positively (watchlist / fundamental pick / attractive), 'bearish' if warned against or negative outlook"),
+  note: z.string().nullable().optional().describe("Optional short reason or target note for this specific symbol"),
+});
+
+export type ExtractedChannelPick = z.infer<typeof extractedChannelPick>;
+
 export const extractedChannelSignal = z.object({
   kind: z
     .enum(["signal_buy", "signal_sell", "analysis", "news", "noise"])
     .describe(
-      "'signal_buy' for explicit buy recommendation, 'signal_sell' for sell/exit/take-profit warning, 'analysis' for fundamental/technical commentary without an explicit trade call, 'news' for market/Codal news, 'noise' for ads, greetings, or unrelated chatter.",
+      "'signal_buy' for explicit buy recommendation, 'signal_sell' for sell/exit/take-profit warning, 'analysis' for fundamental/technical commentary or multi-stock watchlists without a single explicit trade call, 'news' for market/Codal news, 'noise' for ads, greetings, or unrelated chatter.",
     ),
   symbols: z.array(z.string()).describe("All Iranian stock/ETF Persian tickers mentioned (e.g. فولاد, شبندر, عیار)"),
   primarySymbol: z.string().nullable().describe("Main ticker the message is about, or null"),
+  picks: z
+    .array(extractedChannelPick)
+    .default([])
+    .describe(
+      "Watchlist picks or recommended stocks/ETFs with a clear directional stance (bullish/bearish). Include every recommended ticker in multi-stock watchlists; leave empty for neutral news, passing mentions, or noise.",
+    ),
   entryPriceRial: z.number().nullable().describe("Stated buy/sell entry price converted to RIAL (multiply toman by 10), or null"),
   targetPriceRial: z.number().nullable().describe("Stated target price in RIAL, or null"),
   stopLossRial: z.number().nullable().describe("Stated stop-loss price in RIAL, or null"),
   summary: z.string().describe("Crisp 1-2 sentence Persian summary of the core claim, target, and reasoning"),
 });
 
-export type ExtractedChannelSignal = z.infer<typeof extractedChannelSignal> & {
+export type ExtractedChannelSignal = Omit<z.infer<typeof extractedChannelSignal>, "picks"> & {
+  picks?: ExtractedChannelPick[];
   transcript?: string;
 };
 
@@ -38,7 +55,8 @@ const EXTRACT_INSTRUCTIONS = `تو تحلیلگر استخراج ساختاری�
 محتوا می‌تواند متن فارسی، عکس چارت تکنیکال، فایل PDF یا پیام صوتی مستقیم باشد.
 قواعد:
 - نمادهای بورس ایران را دقیق و با حروف فارسی استاندارد (ی و ک فارسی) بنویس.
-- فقط وقتی توصیهٔ صریح خرید یا فروش روی یک نماد مشخص وجود دارد kind را signal_buy یا signal_sell بگذار؛ تحلیل‌های کلی بازار یا مقایسهٔ نسبت‌ها (مثلاً «نسبت شاخص کل به عیار» یا «از طلا بیایید در بورس») بدون توصیهٔ مستقیم خرید آن نماد باید analysis ثبت شوند، نه signal_buy روی نمادی که قرار است از آن خارج شوید.
+- فقط وقتی توصیهٔ صریح خرید یا فروش روی یک نماد مشخص وجود دارد kind را signal_buy یا signal_sell بگذار؛ تحلیل‌های کلی بازار، واچ‌لیست‌ها/معرفی چندسهمی بدون نقطهٔ ورود صریح، یا مقایسهٔ نسبت‌ها (مثلاً «نسبت شاخص کل به عیار» یا «از طلا بیایید در بورس») باید analysis ثبت شوند، نه signal_buy روی نمادی که قرار است از آن خارج شوید.
+- هر زمان پست شامل واچ‌لیست، سبد پیشنهادی، معرفی نمادهای برتر بنیادی/تکنیکال یا هشدار منفی روی یک یا چند نماد مشخص بود، همهٔ نمادهای دارای دیدگاه مثبت (bullish) یا منفی (bearish) را در آرایهٔ picks بیاور. برای خبر خنثی، اشارهٔ گذرا بدون موضع‌گیری، یا تبلیغ/نویز، picks را خالی ([]) بگذار.
 - اگر قیمت به تومان نوشته شده بود (مثلاً «۵۲۰ تومان»)، در خروجی به ریال تبدیل کن (× ۱۰). اگر مطمئن نیستی یا عددی گفته نشده، null بگذار.
 - پیام‌های تبلیغاتی، معرفی دوره، خوش‌آمدگویی یا بی‌ربط به بازار را حتماً kind = 'noise' بزن.
 - خلاصه (summary) را کوتاه، بی‌طرفانه و ۱ تا ۲ جملهٔ فارسی بنویس.`;
@@ -105,10 +123,26 @@ export async function extractChannelSignal(input: {
     messages: [{ role: "user", content }],
   });
 
+  const seenPicks = new Set<string>();
+  const normalizedPicks: ExtractedChannelPick[] = [];
+  if (output.kind !== "noise") {
+    for (const pick of output.picks ?? []) {
+      const sym = normalizeFa(pick.symbol);
+      if (!sym || seenPicks.has(sym)) continue;
+      seenPicks.add(sym);
+      normalizedPicks.push({
+        symbol: sym,
+        stance: pick.stance,
+        note: pick.note?.trim() || null,
+      });
+    }
+  }
+
   return {
     ...output,
-    symbols: [...new Set(output.symbols.map((s) => normalizeFa(s)).filter(Boolean))],
+    symbols: [...new Set([...output.symbols.map((s) => normalizeFa(s)), ...normalizedPicks.map((p) => p.symbol)].filter(Boolean))],
     primarySymbol: output.primarySymbol ? normalizeFa(output.primarySymbol) : null,
+    picks: normalizedPicks,
     ...(transcript ? { transcript } : {}),
   };
 }

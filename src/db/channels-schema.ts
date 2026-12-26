@@ -10,6 +10,8 @@ export const channelItemKind = pgEnum("channel_item_kind", ["signal_buy", "signa
 export const channelContextMode = pgEnum("channel_context_mode", ["today", "since", "window", "all"]);
 export const branchAllocationMode = pgEnum("branch_allocation_mode", ["percent_of_equity", "fixed_amount", "risk_based"]);
 export const signalOutcomeStatus = pgEnum("signal_outcome_status", ["open", "hit_target", "hit_stop", "closed"]);
+export type ChannelPickStance = "bullish" | "bearish";
+export type ChannelPickOrigin = "auto" | "manual";
 
 /** Private Bale or Telegram inbox channel/group/chat where the bot receives forwarded market messages. */
 export const baleInboxChannel = pgTable(
@@ -85,6 +87,36 @@ export const channelItem = pgTable(
     uniqueIndex("channel_item_org_dedupe_uidx").on(t.organizationId, t.dedupeKey),
     index("channel_item_org_pub_idx").on(t.organizationId, t.publishedAt),
     index("channel_item_org_source_idx").on(t.organizationId, t.sourceId),
+  ],
+);
+
+/** One tracked stock/ETF recommendation or watchlist pick extracted from (or manually promoted on) a channel post. */
+export const channelItemPick = pgTable(
+  "channel_item_pick",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => channelItem.id, { onDelete: "cascade" }),
+    symbol: text("symbol").notNull(),
+    insCode: text("ins_code").references(() => instrument.insCode, { onDelete: "set null" }),
+    stance: text("stance", { enum: ["bullish", "bearish"] }).notNull().default("bullish"),
+    baselinePriceRial: bigint("baseline_price_rial", { mode: "bigint" }),
+    origin: text("origin", { enum: ["auto", "manual"] }).notNull().default("auto"),
+    active: boolean("active").notNull().default(true),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("channel_item_pick_item_symbol_uidx").on(t.itemId, t.symbol),
+    index("channel_item_pick_org_item_idx").on(t.organizationId, t.itemId),
+    index("channel_item_pick_ins_code_idx").on(t.insCode),
+    check("channel_item_pick_stance_valid", sql`${t.stance} in ('bullish', 'bearish')`),
+    check("channel_item_pick_origin_valid", sql`${t.origin} in ('auto', 'manual')`),
+    check("channel_item_pick_baseline_positive", sql`${t.baselinePriceRial} is null or ${t.baselinePriceRial} > 0`),
   ],
 );
 

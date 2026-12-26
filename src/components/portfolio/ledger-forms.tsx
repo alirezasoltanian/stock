@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+import { useMemo, useState } from "react";
+import { AlertTriangleIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 
 import {
   recordCashAction,
@@ -16,6 +16,7 @@ import {
   type SymbolHolderOption,
 } from "@/components/capital/account-capital-dialogs";
 import { OptionSelect } from "@/components/option-select";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -33,8 +34,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 import { InstrumentPicker, type PickedInstrument } from "./instrument-picker";
 import { useAction } from "./use-action";
+import { jalaliToIso, toLatinDigits } from "@/lib/dates";
 import { formatToman } from "@/lib/format";
-import { isCryptoInsCode } from "@/lib/quantity";
+import { findTradeDuplicateMatches } from "@/lib/proposals/duplicate-match";
+import { isCryptoInsCode, parseQuantity } from "@/lib/quantity";
 
 function findSoleNamedCashSource(sources: AccountSourceOption[]) {
   const positive = sources.filter((s) => BigInt(s.cashRial) > 0n);
@@ -138,16 +141,28 @@ export function OpeningBalanceForm({ accountId, today }: { accountId: string; to
   );
 }
 
+export type ExistingTradeSummary = {
+  id: string;
+  side: "buy" | "sell";
+  date: string;
+  insCode: string;
+  quantity: string;
+  priceRial: string;
+  note: string | null;
+};
+
 export function TradeDialog({
   accountId,
   today,
   sources = [],
   holdersByInsCode = {},
+  existingTrades = [],
 }: {
   accountId: string;
   today: string;
   sources?: AccountSourceOption[];
   holdersByInsCode?: Record<string, SymbolHolderOption[]>;
+  existingTrades?: ExistingTradeSummary[];
 }) {
   const [open, setOpen] = useState(false);
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -164,6 +179,43 @@ export function TradeDialog({
   const soleCashSource = findSoleNamedCashSource(localSources);
 
   const pickedHolders = side === "sell" && instrument ? (holdersByInsCode[instrument.insCode] ?? []) : undefined;
+
+  const liveDuplicateWarning = useMemo(() => {
+    if (!instrument || !quantity.trim() || !price.trim() || existingTrades.length === 0) return null;
+    const isoDate = jalaliToIso(date);
+    if (!isoDate) return null;
+    const cleanedPrice = toLatinDigits(price).replace(/[,،_\s]/g, "");
+    if (!/^\d+$/.test(cleanedPrice)) return null;
+    const priceRial = BigInt(cleanedPrice);
+    if (priceRial <= 0n) return null;
+    let qty: bigint;
+    try {
+      qty = parseQuantity(quantity, instrument.insCode, 1n);
+    } catch {
+      return null;
+    }
+    const ledger = existingTrades.map((entry) => ({
+      ...entry,
+      quantity: BigInt(entry.quantity),
+      priceRial: BigInt(entry.priceRial),
+    }));
+    const matches = findTradeDuplicateMatches(
+      [
+        {
+          index: 0,
+          insCode: instrument.insCode,
+          symbol: instrument.symbol,
+          side,
+          date: isoDate,
+          quantity: qty,
+          priceRial,
+          note: note || null,
+        },
+      ],
+      ledger,
+    );
+    return matches.get(0)?.message ?? null;
+  }, [date, existingTrades, instrument, note, price, quantity, side]);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -231,9 +283,17 @@ export function TradeDialog({
             <FieldLabel htmlFor="trade-note">یادداشت</FieldLabel>
             <Textarea id="trade-note" value={note} onChange={(event) => setNote(event.target.value)} rows={2} />
           </Field>
+          {liveDuplicateWarning && (
+            <Alert variant="destructive">
+              <AlertTriangleIcon />
+              <AlertTitle>احتمال ثبت تکراری</AlertTitle>
+              <AlertDescription>{liveDuplicateWarning}</AlertDescription>
+            </Alert>
+          )}
         </FieldGroup>
         <DialogFooter>
           <Button
+            variant={liveDuplicateWarning ? "destructive" : "default"}
             disabled={pending || !instrument || !quantity || !price}
             onClick={() =>
               execute(
@@ -400,8 +460,9 @@ export function ReverseEntryButton({ entryId, description }: { entryId: string; 
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button variant="ghost" size="icon-sm" aria-label="برگرداندن" />}>
-        <Undo2Icon />
+      <DialogTrigger render={<Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" title="برگرداندن این رویداد" />}>
+        <Undo2Icon className="size-3.5" />
+        برگرداندن
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>

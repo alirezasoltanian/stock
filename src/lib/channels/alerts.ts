@@ -17,6 +17,7 @@ export type ChannelSignalAlertInput = {
   summary: string;
   sourceName: string;
   overlappingHoldings: string[];
+  pickCount?: number;
   duplicate: boolean;
   appBaseUrl?: string;
   postUrl?: string | null;
@@ -56,9 +57,13 @@ export async function notifyChannelSignalOnBale(input: ChannelSignalAlertInput):
     : input.postUrl
       ? `🔗 ${input.postUrl}`
       : "";
+  const kindLabel =
+    input.kind === "analysis" && (input.pickCount ?? 0) > 0
+      ? `${ITEM_KIND_LABELS[input.kind]} (واچ‌لیست ${(input.pickCount ?? 0).toLocaleString("fa-IR")} نماد)`
+      : ITEM_KIND_LABELS[input.kind];
   const header = hasOverlap
-    ? `🔔 تلاقی با سبد شما (${input.overlappingHoldings.join("، ")}) — ${ITEM_KIND_LABELS[input.kind]}`
-    : `📡 ${ITEM_KIND_LABELS[input.kind]} جدید — ${input.primarySymbol ?? ""}`;
+    ? `🔔 تلاقی با سبد شما (${input.overlappingHoldings.join("، ")}) — ${kindLabel}`
+    : `📡 ${kindLabel} جدید — ${input.primarySymbol ?? ""}`;
   const text = [header, `منبع: ${input.sourceName}`, input.summary, linkLine].filter(Boolean).join("\n");
 
   let sent = 0;

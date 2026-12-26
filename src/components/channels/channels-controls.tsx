@@ -18,6 +18,7 @@ import {
 import { OptionSelect } from "@/components/option-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -223,6 +224,7 @@ export function PasteSignalDialog() {
   const [entryPrice, setEntryPrice] = useState("");
   const [targetPrice, setTargetPrice] = useState("");
   const [stopLoss, setStopLoss] = useState("");
+  const [trackAsWatchlist, setTrackAsWatchlist] = useState(false);
 
   const submit = () =>
     startTransition(async () => {
@@ -234,12 +236,14 @@ export function PasteSignalDialog() {
         entryPriceRial: entryPrice,
         targetPriceRial: targetPrice,
         stopLossRial: stopLoss,
+        trackAsWatchlist: kind === "analysis" || kind === "news" ? trackAsWatchlist : false,
       });
       if (!res.ok) return void toast.error(res.error);
       toast.success("پیام کانال ثبت شد.");
       setOpen(false);
       setSymbol("");
       setSummary("");
+      setTrackAsWatchlist(false);
       router.refresh();
     });
 
@@ -271,10 +275,18 @@ export function PasteSignalDialog() {
               <Input id="sig-source" value={sourceName} onChange={(e) => setSourceName(e.target.value)} placeholder="مثلاً @TseSignals" />
             </Field>
             <Field>
-              <FieldLabel htmlFor="sig-symbol">نماد</FieldLabel>
-              <Input id="sig-symbol" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="فولاد" />
+              <FieldLabel htmlFor="sig-symbol">نماد (یا لیست نمادها با ویرگول)</FieldLabel>
+              <Input id="sig-symbol" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="فولاد یا دالبر، اخابر، فملی" />
             </Field>
           </div>
+          {(kind === "analysis" || kind === "news") && (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox id="sig-track-watchlist" checked={trackAsWatchlist} onCheckedChange={(v) => setTrackAsWatchlist(Boolean(v))} />
+              <label htmlFor="sig-track-watchlist" className="cursor-pointer">
+                پیگیری و امتیازدهی به‌عنوان واچ‌لیست / معرفی مثبت در کارنامهٔ کانال
+              </label>
+            </div>
+          )}
           <Field>
             <FieldLabel htmlFor="sig-summary">خلاصهٔ تحلیل یا سیگنال</FieldLabel>
             <Textarea id="sig-summary" rows={3} value={summary} onChange={(e) => setSummary(e.target.value)} />

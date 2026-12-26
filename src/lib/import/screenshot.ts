@@ -8,6 +8,7 @@ import { z } from "zod";
 import { modelFor } from "@/lib/ai/models";
 import { jalaliToIso } from "@/lib/dates";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
+import { normalizeTradeTime } from "@/lib/proposals/duplicate-match";
 
 import type { ImportRow } from "@/lib/proposals/service";
 
@@ -42,6 +43,7 @@ export const screenshotExtraction = z.object({
         quantity: z.number().describe("Executed share quantity (تعداد / حجم انجام‌شده). Use 0 for unexecuted or cancelled orders."),
         priceRial: z.number().nullable().describe("Execution price per share in rial (قیمت / میانگین قیمت انجام‌شده)"),
         dateJalali: z.string().nullable().describe("Jalali trade date as YYYY/MM/DD if visible (e.g. 1405/08/22), else null"),
+        time: z.string().nullable().optional().describe("Order or trade execution time as HH:MM:SS or HH:MM if visible (e.g. 10:10:57), else null"),
         feeRial: z.number().nullable().describe("Brokerage fee in rial if shown separately, else null"),
         taxRial: z.number().nullable().describe("Sale tax in rial if shown separately, else null"),
       }),
@@ -54,12 +56,12 @@ export type ScreenshotExtraction = z.infer<typeof screenshotExtraction>;
 
 const INSTRUCTIONS = `You transcribe Iranian stock broker screenshots (Mofid Easy Trader, Agah Online, and others) into JSON.
 Rules:
-- Copy numbers exactly; drop thousands separators; Persian digits become ASCII digits.
+- Copy numbers exactly; drop thousands separators; Persian digits become ASCII digits. Pay special attention to digits in Jalali dates (e.g. 09 vs 06).
 - Read only what is visible. Never guess a value; use null when a cell is not readable.
 - If a row is cut off and its symbol is not fully visible, leave the whole row out and set rowsCutOff to true. Never guess a symbol.
 - For portfolio holdings pages: set pageKind to 'portfolio', fill rows, leave trades empty. A holding may show a second line labelled «جایزه» with its own quantity: put that quantity in pendingBonus, not in quantity. Columns: تعداد = quantity; قیمت سربه‌سر = break_even; میانگین خرید = average_buy; ارزش فعلی = value; مانده = cash balance; قدرت خرید is NOT cash.
-- For executed trades pages (معاملات انجام‌شده / گزارش معاملات / تاییدیه معامله / تاریخچه خرید و فروش): set pageKind to 'trades', fill trades, leave rows empty.
-- For order lists (سفارش‌ها / سفارش‌های امروز): set pageKind to 'orders', leave rows empty, and only include orders with executed volume (حجم انجام‌شده > 0) in trades, using the executed quantity (not ordered quantity). Skip cancelled or untouched open orders. In Iranian broker UIs (like Mofid Easy Trader), a single compact order row may omit the word خرید/فروش and indicate side by color: a green side bar or green price text means 'buy', and a red side bar or red price text means 'sell'; a label like "40,000 (100%)" means 40000 shares executed.
+- For executed trades pages (معاملات انجام‌شده / گزارش معاملات / تاییدیه معامله / تاریخچه خرید و فروش): set pageKind to 'trades', fill trades (including execution time in HH:MM:SS or HH:MM if visible), leave rows empty.
+- For order lists (سفارش‌ها / سفارش‌های امروز): set pageKind to 'orders', leave rows empty, and only include orders with executed volume (حجم انجام‌شده > 0) in trades, using the executed quantity (not ordered quantity), and copy each order's execution time into time when visible. Skip cancelled or untouched open orders. In Iranian broker UIs (like Mofid Easy Trader), a single compact order row may omit the word خرید/فروش and indicate side by color: a green side bar or green price text means 'buy', and a red side bar or red price text means 'sell'; a label like "40,000 (100%)" means 40000 shares executed.
 - If the page is a watchlist (دیده‌بان) or blank order entry form, set pageKind accordingly and return empty rows and trades.`;
 
 export async function readScreenshot(image: Uint8Array, mediaType: string) {
@@ -130,6 +132,7 @@ export type ExtractedTradeRow = {
   quantity: bigint;
   priceRial: bigint;
   date: string;
+  executedTime: string | null;
   feeRial: bigint | null;
   taxRial: bigint | null;
 };
@@ -162,6 +165,7 @@ export function screenshotToTrades(reading: ScreenshotExtraction, fallbackDate: 
       quantity: toRial(row.quantity),
       priceRial: toRial(row.priceRial),
       date: parsedDate ?? fallbackDate,
+      executedTime: normalizeTradeTime(row.time),
       feeRial: row.feeRial !== null && row.feeRial >= 0 ? toRial(row.feeRial) : null,
       taxRial: row.taxRial !== null && row.taxRial >= 0 ? toRial(row.taxRial) : null,
     });

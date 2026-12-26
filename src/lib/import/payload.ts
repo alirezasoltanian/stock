@@ -61,6 +61,8 @@ export const tradeImportItem = z.object({
   candidates: z.array(z.object({ insCode: z.string(), name: z.string() })).default([]),
   side: z.enum(["buy", "sell"]),
   date: isoDate,
+  /** Optional order/trade execution time (HH:MM:SS or HH:MM) read from broker screenshot or chat. */
+  executedTime: z.string().nullable().default(null),
   quantity: big,
   priceRial: big,
   /** Null means compute from the dated fee schedule on approval. */
@@ -71,6 +73,8 @@ export const tradeImportItem = z.object({
   note: z.string().default(""),
   /** Set when execution price is far from the latest market close (e.g. toman vs rial). */
   checkWarning: z.string().nullable().default(null),
+  /** Set when this trade matches an already-recorded ledger entry or another pending proposal. */
+  duplicateWarning: z.string().nullable().default(null),
   excluded: z.boolean().default(false),
 });
 

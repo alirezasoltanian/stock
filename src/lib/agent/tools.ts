@@ -251,13 +251,30 @@ export function buildTools(
           ? [...new Set(parsedTrade.data.trades.flatMap((t) => t.allocations.map((a) => a.sourceName).filter(Boolean)))]
           : [];
         const warnings = parsedTrade?.success ? parsedTrade.data.warnings : [];
+        const duplicateWarnings = parsedTrade?.success
+          ? parsedTrade.data.trades
+              .filter((t) => !t.excluded && t.duplicateWarning)
+              .map((t) => ({
+                symbol: t.symbol,
+                side: t.side,
+                date: t.date,
+                executedTime: t.executedTime,
+                quantity: formatQuantityPlain(t.quantity, t.insCode),
+                priceRial: t.priceRial.toString(),
+                warning: t.duplicateWarning!,
+              }))
+          : [];
         return {
           proposalId: created.id,
           title: created.title,
           link: `/proposals/${created.id}`,
           allocatedSources,
           warnings,
-          note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+          duplicateWarnings,
+          note:
+            duplicateWarnings.length > 0
+              ? "هشدار: احتمال ثبت تکراری وجود دارد! حتماً این هشدار را برجسته به عضو اطلاع بده تا پیش از تأیید بررسی کند یا پیشنهاد را رد کند."
+              : "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
         };
       },
     }),
@@ -275,6 +292,7 @@ export function buildTools(
               quantity: z.number().positive().describe("Integer share count for stocks/ETFs, or decimal amount for crypto (e.g. 0.005 for BTC)"),
               priceRial: z.number().int().positive().describe("Execution price per 1 whole share/coin in rial (not toman)"),
               date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("ISO trade date YYYY-MM-DD; omit for today in Tehran"),
+              executedTime: z.string().max(12).optional().describe("Optional execution time HH:MM:SS or HH:MM if known"),
               strategyTags: z.array(z.string()).optional(),
               allocations: z
                 .array(
@@ -320,6 +338,7 @@ export function buildTools(
             symbol: trade.symbol,
             side: trade.side,
             date: trade.date ?? today,
+            executedTime: trade.executedTime ?? null,
             quantity: qty,
             priceRial: BigInt(trade.priceRial),
             strategyTags: trade.strategyTags ?? [],
@@ -366,14 +385,31 @@ export function buildTools(
           ? [...new Set(parsedTrade.data.trades.flatMap((t) => t.allocations.map((a) => a.sourceName).filter(Boolean)))]
           : [];
         const warnings = parsedTrade.success ? parsedTrade.data.warnings : [];
+        const duplicateWarnings = parsedTrade.success
+          ? parsedTrade.data.trades
+              .filter((t) => !t.excluded && t.duplicateWarning)
+              .map((t) => ({
+                symbol: t.symbol,
+                side: t.side,
+                date: t.date,
+                executedTime: t.executedTime,
+                quantity: formatQuantityPlain(t.quantity, t.insCode),
+                priceRial: t.priceRial.toString(),
+                warning: t.duplicateWarning!,
+              }))
+          : [];
         return {
           proposalId: created.id,
           title: created.title,
           link: `/proposals/${created.id}`,
           allocatedSources,
           warnings,
+          duplicateWarnings,
           ruleAlerts,
-          note: "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
+          note:
+            duplicateWarnings.length > 0
+              ? "هشدار: احتمال ثبت تکراری وجود دارد! حتماً این هشدار را برجسته به عضو اطلاع بده تا پیش از تأیید بررسی کند یا پیشنهاد را رد کند."
+              : "تا عضو تأیید نکند چیزی ثبت نمی‌شود.",
         };
       },
     }),

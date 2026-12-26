@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangleIcon, CheckIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, CheckIcon, CopyXIcon, XIcon } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 
 import { decideProposalAction, editTradeImportAction, type ActionResult } from "@/app/(app)/import-actions";
@@ -12,6 +12,14 @@ import { InstrumentPicker } from "@/components/portfolio/instrument-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatNumberFa } from "@/lib/format";
@@ -27,12 +35,14 @@ export type ReviewTrade = {
   candidates: { insCode: string; name: string }[];
   side: "buy" | "sell";
   date: string;
+  executedTime?: string | null;
   quantity: string;
   priceRial: string;
   strategyTags: string;
   allocations?: ProposalAllocationView[];
   note: string;
   checkWarning: string | null;
+  duplicateWarning?: string | null;
   excluded: boolean;
 };
 
@@ -70,8 +80,10 @@ function TradeRow({
   const [tagsText, setTagsText] = useState(trade.strategyTags);
   const [noteText, setNoteText] = useState(trade.note);
 
+  const hasDuplicate = !trade.excluded && Boolean(trade.duplicateWarning);
+
   return (
-    <TableRow className={trade.excluded ? "opacity-50" : undefined}>
+    <TableRow className={trade.excluded ? "opacity-50" : hasDuplicate ? "bg-amber-50/70 dark:bg-amber-950/20" : undefined}>
       <TableCell>
         <Checkbox
           aria-label={`ثبت ${trade.symbol}`}
@@ -93,9 +105,10 @@ function TradeRow({
         )}
       </TableCell>
       <TableCell className="min-w-52">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{trade.symbol}</span>
           {statusBadge[trade.status]}
+          {hasDuplicate && <Badge variant="destructive">احتمال تکراری</Badge>}
           {trade.status === "resolved" && trade.name && <span className="text-xs text-muted-foreground">{trade.name}</span>}
         </div>
         <ProposalAllocationButton
@@ -124,6 +137,12 @@ function TradeRow({
             })
           }
         />
+        {trade.duplicateWarning && !trade.excluded && (
+          <p className="mt-1 flex items-start gap-1 text-xs font-medium text-destructive">
+            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+            {trade.duplicateWarning}
+          </p>
+        )}
         {trade.checkWarning && (
           <p className="mt-1 flex items-start gap-1 text-xs text-amber-700 dark:text-amber-400">
             <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
@@ -159,6 +178,11 @@ function TradeRow({
           onChange={(event) => setDateText(event.target.value)}
           onBlur={() => dateText !== trade.date && onEdit({ index, date: dateText })}
         />
+        {trade.executedTime && (
+          <p className="mt-1 text-xs text-muted-foreground tabular-nums" dir="ltr">
+            ساعت {trade.executedTime}
+          </p>
+        )}
       </TableCell>
       <TableCell className="min-w-28">
         <Input
@@ -223,6 +247,7 @@ export function TradeProposalReview({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const [confirmDuplicateOpen, setConfirmDuplicateOpen] = useState(false);
 
   const run = (action: () => Promise<ActionResult>, success?: string) =>
     startTransition(async () => {
@@ -234,6 +259,14 @@ export function TradeProposalReview({
 
   const included = trades.filter((trade) => !trade.excluded);
   const blocking = included.filter((trade) => trade.status !== "resolved");
+  const duplicateRows = trades
+    .map((trade, index) => ({ trade, index }))
+    .filter(({ trade }) => !trade.excluded && Boolean(trade.duplicateWarning));
+
+  const approveNow = () => {
+    setConfirmDuplicateOpen(false);
+    run(() => decideProposalAction({ proposalId, decision: "approve" }), "معامله‌ها در دفتر کل ثبت شدند.");
+  };
 
   return (
     <div className="grid gap-6">
@@ -269,11 +302,33 @@ export function TradeProposalReview({
       {editable && (
         <div className="flex flex-wrap items-center gap-3">
           <Button
+            variant={duplicateRows.length > 0 ? "destructive" : "default"}
             disabled={pending || included.length === 0 || blocking.length > 0}
-            onClick={() => run(() => decideProposalAction({ proposalId, decision: "approve" }), "معامله‌ها در دفتر کل ثبت شدند.")}
+            onClick={() => {
+              if (duplicateRows.length > 0) setConfirmDuplicateOpen(true);
+              else approveNow();
+            }}
           >
-            <CheckIcon /> تأیید و ثبت معامله‌ها
+            <CheckIcon /> {duplicateRows.length > 0 ? "تأیید و ثبت با وجود هشدار تکراری" : "تأیید و ثبت معامله‌ها"}
           </Button>
+          {duplicateRows.length > 0 && duplicateRows.length < included.length && (
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={() =>
+                run(
+                  () =>
+                    editTradeImportAction({
+                      proposalId,
+                      trades: duplicateRows.map(({ index }) => ({ index, excluded: true })),
+                    }),
+                  `${formatNumberFa(duplicateRows.length)} ردیف تکراری کنار گذاشته شد.`,
+                )
+              }
+            >
+              <CopyXIcon /> کنار گذاشتن ردیف‌های تکراری ({formatNumberFa(duplicateRows.length)})
+            </Button>
+          )}
           <Button variant="outline" disabled={pending} onClick={() => run(() => decideProposalAction({ proposalId, decision: "reject" }), "پیشنهاد رد شد.")}>
             <XIcon /> رد
           </Button>
@@ -285,6 +340,31 @@ export function TradeProposalReview({
           )}
         </div>
       )}
+
+      <Dialog open={confirmDuplicateOpen} onOpenChange={setConfirmDuplicateOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>مطمئنید این معامله‌ها تکراری نیستند؟</DialogTitle>
+            <DialogDescription>
+              {formatNumberFa(duplicateRows.length)} ردیف انتخاب‌شده با معامله‌های ثبت‌شده در دفتر کل یا پیشنهادهای دیگر مشابه است. اگر دوباره ثبت شوند،
+              موجودی سهم و ماندهٔ نقد دو برابر محاسبه می‌شود.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc space-y-1.5 ps-5 text-xs text-muted-foreground">
+            {duplicateRows.map(({ trade, index }) => (
+              <li key={index}>{trade.duplicateWarning}</li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" disabled={pending} onClick={() => setConfirmDuplicateOpen(false)}>
+              بازگشت و بررسی
+            </Button>
+            <Button variant="destructive" disabled={pending} onClick={approveNow}>
+              بله، مطمئنم ثبت شود
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

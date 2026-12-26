@@ -88,6 +88,17 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
     ]),
   );
   const activeAccountSources = capitalSnap.sources.filter((s) => s.cashRial !== 0n || s.holdings.length > 0);
+  const existingTrades = entries
+    .filter((entry) => !reversed.has(entry.id) && (entry.kind === "buy" || entry.kind === "sell") && entry.insCode && entry.quantity !== null && entry.priceRial !== null)
+    .map((entry) => ({
+      id: entry.id,
+      side: entry.kind as "buy" | "sell",
+      date: entry.occurredOn,
+      insCode: entry.insCode!,
+      quantity: entry.quantity!.toString(),
+      priceRial: entry.priceRial!.toString(),
+      note: entry.note,
+    }));
 
   return (
     <>
@@ -109,7 +120,13 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
               holdersByInsCode={holdersByInsCode}
             />
             <CashDialog accountId={id} today={today} sources={sourceOptions} />
-            <TradeDialog accountId={id} today={today} sources={sourceOptions} holdersByInsCode={holdersByInsCode} />
+            <TradeDialog
+              accountId={id}
+              today={today}
+              sources={sourceOptions}
+              holdersByInsCode={holdersByInsCode}
+              existingTrades={existingTrades}
+            />
           </div>
         )}
       </div>
@@ -220,7 +237,7 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
       )}
 
       {entries.length > 0 && (
-        <Card>
+        <Card id="ledger">
           <CardHeader>
             <CardTitle>دفتر کل</CardTitle>
             <CardDescription>هیچ ردیفی پاک یا ویرایش نمی‌شود؛ برای اصلاح، رویداد را برگردانید و درستش را ثبت کنید. با آیکون برچسب می‌توانید منبع سرمایه هر ردیف را تعیین یا تغییر دهید.</CardDescription>

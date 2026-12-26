@@ -27,6 +27,11 @@ import { resolveSymbol } from "@/lib/import/resolve";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { recordCashMove, recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
+import {
+  appendTimeToNote,
+  detectAccountTradeDuplicates,
+  normalizeTradeTime,
+} from "@/lib/proposals/duplicates";
 import { formatQuantityFa, isCryptoInsCode, tradeValueRial } from "@/lib/quantity";
 
 const LIFETIME_MS = 24 * 60 * 60 * 1000;
@@ -157,6 +162,7 @@ export type TradeImportRow = {
   symbol: string;
   side: "buy" | "sell";
   date: string;
+  executedTime?: string | null;
   quantity: bigint;
   priceRial: bigint;
   feeRial?: bigint | null;
@@ -210,6 +216,7 @@ export async function createTradeImportProposal(
             : [],
       side: row.side,
       date: row.date,
+      executedTime: normalizeTradeTime(row.executedTime),
       quantity: row.quantity,
       priceRial: row.priceRial,
       feeRial: row.feeRial ?? null,
@@ -223,16 +230,42 @@ export async function createTradeImportProposal(
       })),
       note: row.note ?? "",
       checkWarning,
+      duplicateWarning: null,
       excluded: false,
     });
   }
 
-  const inferred = await inferTradeBatchAllocations(ctx, input.accountId, trades);
+  const [inferred, duplicateCheck] = await Promise.all([
+    inferTradeBatchAllocations(ctx, input.accountId, trades),
+    detectAccountTradeDuplicates(
+      ctx,
+      input.accountId,
+      trades.map((trade, index) => ({
+        index,
+        insCode: trade.insCode,
+        symbol: trade.symbol,
+        side: trade.side,
+        date: trade.date,
+        quantity: trade.quantity,
+        priceRial: trade.priceRial,
+        executedTime: trade.executedTime,
+        note: trade.note,
+        excluded: trade.excluded,
+      })),
+      { now },
+    ),
+  ]);
+  const warnings = [
+    ...(duplicateCheck.summaryWarning ? [duplicateCheck.summaryWarning] : []),
+    ...(input.warnings ?? []),
+    ...inferred.warnings,
+  ];
   const payload: TradeImportPayload = {
     accountId: input.accountId,
     source: input.source,
-    trades: inferred.trades.map((trade) => ({
+    trades: inferred.trades.map((trade, index) => ({
       ...trade,
+      duplicateWarning: duplicateCheck.matches.get(index)?.message ?? null,
       allocations: trade.allocations.map((slice) => ({
         capitalSourceId: slice.capitalSourceId,
         sourceName: slice.sourceName,
@@ -240,7 +273,7 @@ export async function createTradeImportProposal(
         amountRial: null,
       })),
     })),
-    warnings: [...(input.warnings ?? []), ...inferred.warnings],
+    warnings,
   };
   const title =
     trades.length === 1
@@ -489,14 +522,17 @@ export function summarizeProposalRow(row: {
     }
     const included = parsed.data.trades.filter((trade) => !trade.excluded);
     const hasBlocking = included.some((trade) => trade.status !== "resolved");
-    const hasWarnings = parsed.data.warnings.length > 0 || included.some((trade) => trade.checkWarning !== null);
+    const hasDuplicates = included.some((trade) => trade.duplicateWarning !== null);
+    const hasWarnings = parsed.data.warnings.length > 0 || hasDuplicates || included.some((trade) => trade.checkWarning !== null);
     const reviewHint = hasBlocking
       ? "نماد نیاز به تأیید دارد"
-      : hasWarnings
-        ? "دارای هشدار پیش از ثبت"
-        : included.length === 0
-          ? "ردیفی برای ثبت انتخاب نشده"
-          : null;
+      : hasDuplicates
+        ? "احتمال ثبت تکراری — پیش از تأیید بررسی کنید"
+        : hasWarnings
+          ? "دارای هشدار پیش از ثبت"
+          : included.length === 0
+            ? "ردیفی برای ثبت انتخاب نشده"
+            : null;
     return {
       id: row.id,
       kind: "trade_import",
@@ -725,6 +761,30 @@ export async function updateTradeImport(
       trade.checkWarning = null;
     }
   }
+  const duplicateCheck = await detectAccountTradeDuplicates(
+    ctx,
+    payload.accountId,
+    payload.trades.map((trade, index) => ({
+      index,
+      insCode: trade.insCode,
+      symbol: trade.symbol,
+      side: trade.side,
+      date: trade.date,
+      quantity: trade.quantity,
+      priceRial: trade.priceRial,
+      executedTime: trade.executedTime,
+      note: trade.note,
+      excluded: trade.excluded,
+    })),
+    { excludeProposalId: id },
+  );
+  payload.trades = payload.trades.map((trade, index) => ({
+    ...trade,
+    duplicateWarning: duplicateCheck.matches.get(index)?.message ?? null,
+  }));
+  const nonDuplicateWarnings = payload.warnings.filter((warning) => !warning.startsWith("هشدار ثبت تکراری:"));
+  payload.warnings = duplicateCheck.summaryWarning ? [duplicateCheck.summaryWarning, ...nonDuplicateWarnings] : nonDuplicateWarnings;
+
   const [row] = await ctx.db
     .update(proposal)
     .set({ payload: serializePayload(payload) })
@@ -968,7 +1028,7 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
             taxRial: trade.taxRial ?? undefined,
             strategyTags: trade.strategyTags,
             allocations,
-            note: trade.note || current.title,
+            note: appendTimeToNote(trade.note || current.title, trade.executedTime),
             source,
           });
         }

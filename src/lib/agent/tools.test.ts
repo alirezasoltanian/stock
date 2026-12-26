@@ -75,10 +75,20 @@ describe("assistant tools", () => {
     expect(created).toMatchObject({
       proposalId: expect.any(String),
       link: expect.stringMatching(/^\/proposals\//),
+      duplicateWarnings: [],
     });
     const list = await run(tools.list_proposals, {});
     expect(list.proposals).toEqual(
       expect.arrayContaining([expect.objectContaining({ status: "pending", link: created.link })]),
+    );
+
+    // Proposing the same trade again warns that a matching pending proposal already exists.
+    const dup = await run(tools.propose_trades, {
+      accountId,
+      trades: [{ symbol: "فولاد", side: "buy", quantity: 500, priceRial: 5100, date: "2026-11-12" }],
+    });
+    expect(dup.duplicateWarnings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ symbol: "فولاد", warning: expect.stringContaining("تکراری") })]),
     );
   });
 

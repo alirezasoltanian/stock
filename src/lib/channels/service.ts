@@ -2,7 +2,7 @@ import { appendAudioTranscript } from "./extract";
 import { telegramPostLink } from "./post-links";
 import { createHash } from "node:crypto";
 
-import { and, asc, desc, eq, gt, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 
 import {
   baleInboxChannel,
@@ -10,16 +10,19 @@ import {
   branchAction,
   channelContextCursor,
   channelItem,
+  channelItemPick,
+  indexDaily,
   instrument,
   portfolioBranch,
+  priceDaily,
   signalSource,
 } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { tehranDate } from "@/lib/dates";
 import { resolveSymbol } from "@/lib/import/resolve";
 import { replay } from "@/lib/ledger/engine";
-import { refreshQuotes, storedHistory } from "@/lib/market/service";
-import type { MarketSources } from "@/lib/market/sources";
+import { refreshQuotes, storedHistory, syncIndex } from "@/lib/market/service";
+import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { listAccounts, loadEvents, type WorkspaceCtx } from "@/lib/portfolio/service";
@@ -38,6 +41,16 @@ import {
   type SignalScoreItem,
 } from "./engine";
 import { shiftIsoDate, type SignalInstrumentMeta } from "./market-rules";
+import {
+  computeWatchlistScorecards,
+  evaluatePick,
+  evaluatePickBasket,
+  type IndexDailyPoint,
+  type PickBasketEvaluation,
+  type PickEvaluation,
+  type PickScoreInput,
+  type PickStance,
+} from "./picks-engine";
 
 export type ContextMode = "today" | "since" | "window" | "all";
 export type InboxPlatform = "bale" | "telegram";
@@ -219,7 +232,64 @@ export function makeDedupeKey(parts: { forwardChatId?: string | number; forwardM
   return `hash:${hash.digest("hex").slice(0, 32)}`;
 }
 
-/** Stores a parsed channel message/signal with deduplication, symbol resolution, and portfolio overlap detection. */
+async function resolveAndEnsureInstrument(db: Db, sources: MarketSources, symbol: string): Promise<string | null> {
+  const match = await resolveSymbol(sources, symbol).catch(() => ({ status: "unresolved" as const }));
+  if (match.status === "unresolved") return null;
+  const [exists] = await db.select({ insCode: instrument.insCode }).from(instrument).where(eq(instrument.insCode, match.insCode));
+  if (exists) return match.insCode;
+  const info = await sources.tsetmc.info(match.insCode).catch(() => null);
+  if (!info) return null;
+  await db
+    .insert(instrument)
+    .values({
+      insCode: info.insCode,
+      symbol: info.symbol,
+      name: info.name,
+      isin: info.isin,
+      market: info.market,
+      kind: info.kind,
+      boardCode: info.boardCode,
+      sectorName: info.sectorName,
+      strikeRial: info.strikeRial,
+      expiresOn: info.expiresOn,
+      contractSize: info.contractSize,
+    })
+    .onConflictDoNothing();
+  return match.insCode;
+}
+
+const INDEX_REFRESH_AGE_MS = 60 * 60 * 1000;
+
+async function loadTedpixSeries(db: Db, sources: MarketSources, fromIso: string, now = new Date()): Promise<IndexDailyPoint[]> {
+  const read = () =>
+    db
+      .select({ tradeDate: indexDaily.tradeDate, value: indexDaily.value, fetchedAt: indexDaily.fetchedAt })
+      .from(indexDaily)
+      .where(and(eq(indexDaily.indexCode, TEDPIX_INS_CODE), gte(indexDaily.tradeDate, fromIso)))
+      .orderBy(asc(indexDaily.tradeDate));
+
+  let rows = await read();
+  const latest = rows.at(-1);
+  const needsSync =
+    rows.length === 0 ||
+    (latest !== undefined &&
+      latest.tradeDate < tehranDate(now) &&
+      (now.getTime() - latest.fetchedAt.getTime() >= INDEX_REFRESH_AGE_MS || latest.fetchedAt.getTime() > now.getTime()));
+  if (needsSync) {
+    const synced = await syncIndex(db, sources).catch(() => 0);
+    if (synced > 0) rows = await read();
+  }
+  return rows.map((r) => ({ tradeDate: r.tradeDate, value: Number(r.value) })).filter((r) => Number.isFinite(r.value) && r.value > 0);
+}
+
+export type ChannelPickInput = {
+  symbol: string;
+  stance: PickStance;
+  note?: string | null;
+  origin?: "auto" | "manual";
+};
+
+/** Stores a parsed channel message/signal with deduplication, symbol resolution, watchlist picks, and portfolio overlap detection. */
 export async function ingestChannelItem(
   ctx: WorkspaceCtx,
   sources: MarketSources,
@@ -229,6 +299,7 @@ export async function ingestChannelItem(
     kind: "signal_buy" | "signal_sell" | "analysis" | "news" | "noise";
     symbols: string[];
     primarySymbol: string | null;
+    picks?: ChannelPickInput[];
     summary: string;
     postUrl?: string | null;
     inboxUrl?: string | null;
@@ -246,50 +317,39 @@ export async function ingestChannelItem(
     .select()
     .from(channelItem)
     .where(and(eq(channelItem.organizationId, ctx.organizationId), eq(channelItem.dedupeKey, input.dedupeKey)));
-  if (dup) return { item: dup, duplicate: true, overlappingHoldings: [] as string[], sourceName: input.source.name };
+  if (dup) return { item: dup, duplicate: true, overlappingHoldings: [] as string[], sourceName: input.source.name, pickCount: 0 };
 
   const sourceRow = await upsertSignalSource(ctx, input.source);
-  const symbols = [...new Set(input.symbols.map((s) => normalizeFa(s)).filter(Boolean))];
+  const normalizedPicks: ChannelPickInput[] = [];
+  const seenPickSymbols = new Set<string>();
+  if (input.kind !== "noise") {
+    for (const p of input.picks ?? []) {
+      const sym = normalizeFa(p.symbol);
+      if (!sym || seenPickSymbols.has(sym)) continue;
+      seenPickSymbols.add(sym);
+      normalizedPicks.push({ symbol: sym, stance: p.stance, note: p.note?.trim() || null, origin: p.origin ?? "auto" });
+    }
+  }
+
+  const symbols = [...new Set([...input.symbols.map((s) => normalizeFa(s)), ...normalizedPicks.map((p) => p.symbol)].filter(Boolean))];
   const primarySymbol = input.primarySymbol ? normalizeFa(input.primarySymbol) : (symbols[0] ?? null);
+  const publishedAt = input.publishedAt ?? new Date();
 
   let primaryInsCode: string | null = null;
   let entryPriceRial = input.entryPriceRial ?? null;
 
   if (primarySymbol) {
-    const match = await resolveSymbol(sources, primarySymbol).catch(() => ({ status: "unresolved" as const }));
-    if (match.status !== "unresolved") {
-      primaryInsCode = match.insCode;
-      // Ensure instrument exists in local table before linking FK
-      const [exists] = await ctx.db.select({ insCode: instrument.insCode }).from(instrument).where(eq(instrument.insCode, match.insCode));
-      if (!exists) {
-        const info = await sources.tsetmc.info(match.insCode).catch(() => null);
-        if (info) {
-          await ctx.db
-            .insert(instrument)
-            .values({
-              insCode: info.insCode,
-              symbol: info.symbol,
-              name: info.name,
-              isin: info.isin,
-              market: info.market,
-              kind: info.kind,
-              boardCode: info.boardCode,
-              sectorName: info.sectorName,
-              strikeRial: info.strikeRial,
-              expiresOn: info.expiresOn,
-              contractSize: info.contractSize,
-            })
-            .onConflictDoNothing();
-        } else {
-          primaryInsCode = null;
-        }
-      }
-      if (primaryInsCode && (input.kind === "signal_buy" || input.kind === "signal_sell")) {
-        const [quote] = await refreshQuotes(ctx.db, sources, [primaryInsCode], input.publishedAt ?? new Date()).catch(() => []);
-        if (!entryPriceRial && quote && quote.closeRial > 0n) entryPriceRial = quote.closeRial;
-      }
+    primaryInsCode = await resolveAndEnsureInstrument(ctx.db, sources, primarySymbol);
+    if (primaryInsCode && (input.kind === "signal_buy" || input.kind === "signal_sell")) {
+      const [quote] = await refreshQuotes(ctx.db, sources, [primaryInsCode], publishedAt).catch(() => []);
+      if (!entryPriceRial && quote && quote.closeRial > 0n) entryPriceRial = quote.closeRial;
     }
   }
+
+  // Avoid double-counting an explicit single-stock buy/sell signal in the watchlist scorecard.
+  const shouldPersistPicks =
+    normalizedPicks.length > 0 &&
+    !((input.kind === "signal_buy" || input.kind === "signal_sell") && normalizedPicks.length === 1 && normalizedPicks[0].symbol === primarySymbol);
 
   const [created] = await ctx.db
     .insert(channelItem)
@@ -310,14 +370,170 @@ export async function ingestChannelItem(
       entryPriceRial,
       targetPriceRial: input.targetPriceRial ?? null,
       stopLossRial: input.stopLossRial ?? null,
-      publishedAt: input.publishedAt ?? new Date(),
+      publishedAt,
     })
     .returning();
+
+  let pickCount = 0;
+  if (shouldPersistPicks) {
+    const resolvedPicks: { pick: ChannelPickInput; insCode: string | null }[] = [];
+    for (const pick of normalizedPicks) {
+      const insCode =
+        pick.symbol === primarySymbol && primaryInsCode
+          ? primaryInsCode
+          : await resolveAndEnsureInstrument(ctx.db, sources, pick.symbol);
+      resolvedPicks.push({ pick, insCode });
+    }
+    const pickCodes = [...new Set(resolvedPicks.map((r) => r.insCode).filter((c): c is string => Boolean(c)))];
+    const quotes = pickCodes.length > 0 ? await refreshQuotes(ctx.db, sources, pickCodes, publishedAt).catch(() => []) : [];
+    const closeByCode = new Map<string, bigint>();
+    for (const q of quotes) {
+      const p = q.closeRial > 0n ? q.closeRial : q.lastRial;
+      if (p > 0n) closeByCode.set(q.insCode, p);
+    }
+
+    await ctx.db
+      .insert(channelItemPick)
+      .values(
+        resolvedPicks.map(({ pick, insCode }) => ({
+          organizationId: ctx.organizationId,
+          itemId: created.id,
+          symbol: pick.symbol,
+          insCode,
+          stance: pick.stance,
+          baselinePriceRial: insCode ? closeByCode.get(insCode) ?? null : null,
+          origin: pick.origin ?? "auto",
+          active: true,
+          note: pick.note ?? null,
+        })),
+      )
+      .onConflictDoNothing();
+    pickCount = resolvedPicks.length;
+  }
 
   const held = await heldSymbolSet(ctx);
   const overlappingHoldings = symbols.filter((s) => held.has(s));
 
-  return { item: created, duplicate: false, overlappingHoldings, sourceName: sourceRow.name };
+  return { item: created, duplicate: false, overlappingHoldings, sourceName: sourceRow.name, pickCount };
+}
+
+/** Manually promotes/adds one or more symbols on a channel post into tracked watchlist picks (with historical or live baseline price). */
+export async function promoteChannelItemPicks(
+  ctx: WorkspaceCtx,
+  sources: MarketSources,
+  input: {
+    itemId: string;
+    symbols: string[];
+    stance: PickStance;
+    note?: string | null;
+    now?: Date;
+  },
+) {
+  const [item] = await ctx.db
+    .select()
+    .from(channelItem)
+    .where(and(eq(channelItem.id, input.itemId), eq(channelItem.organizationId, ctx.organizationId)))
+    .limit(1);
+  if (!item) throw new Error("پست کانال پیدا نشد.");
+
+  const cleanSymbols = [...new Set(input.symbols.map((s) => normalizeFa(s)).filter(Boolean))];
+  if (cleanSymbols.length === 0) throw new Error("حداقل یک نماد معتبر وارد کنید.");
+
+  const now = input.now ?? new Date();
+  const pubDate = tehranDate(item.publishedAt);
+  const today = tehranDate(now);
+
+  const resolved: { symbol: string; insCode: string | null }[] = [];
+  for (const sym of cleanSymbols) {
+    const insCode =
+      sym === item.primarySymbol && item.primaryInsCode
+        ? item.primaryInsCode
+        : await resolveAndEnsureInstrument(ctx.db, sources, sym);
+    resolved.push({ symbol: sym, insCode });
+  }
+
+  const codes = [...new Set(resolved.map((r) => r.insCode).filter((c): c is string => Boolean(c)))];
+  const baselineByCode = new Map<string, bigint>();
+
+  if (codes.length > 0) {
+    // For historical posts, prefer the latest stored close on or before publication date.
+    const histRows = await ctx.db
+      .select()
+      .from(priceDaily)
+      .where(and(inArray(priceDaily.insCode, codes), lte(priceDaily.tradeDate, pubDate)))
+      .orderBy(desc(priceDaily.tradeDate));
+    for (const row of histRows) {
+      if (!baselineByCode.has(row.insCode)) {
+        const p = row.closeRial > 0n ? row.closeRial : row.lastRial;
+        if (p > 0n) baselineByCode.set(row.insCode, p);
+      }
+    }
+
+    // Refresh quotes for any instrument (also provides baseline when post is from today or lacks stored history).
+    const quotes = await refreshQuotes(ctx.db, sources, codes, now).catch(() => []);
+    for (const q of quotes) {
+      if (!baselineByCode.has(q.insCode) && (pubDate >= today || q.tradeDate <= pubDate)) {
+        const p = q.closeRial > 0n ? q.closeRial : q.lastRial;
+        if (p > 0n) baselineByCode.set(q.insCode, p);
+      }
+    }
+  }
+
+  for (const { symbol, insCode } of resolved) {
+    const baselinePriceRial = insCode ? baselineByCode.get(insCode) ?? null : null;
+    await ctx.db
+      .insert(channelItemPick)
+      .values({
+        organizationId: ctx.organizationId,
+        itemId: item.id,
+        symbol,
+        insCode,
+        stance: input.stance,
+        baselinePriceRial,
+        origin: "manual",
+        active: true,
+        note: input.note?.trim() || null,
+      })
+      .onConflictDoUpdate({
+        target: [channelItemPick.itemId, channelItemPick.symbol],
+        set: {
+          stance: input.stance,
+          active: true,
+          origin: "manual",
+          ...(insCode ? { insCode } : {}),
+          ...(baselinePriceRial ? { baselinePriceRial } : {}),
+          ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        },
+      });
+  }
+
+  const mergedSymbols = [...new Set([...item.symbols.map((s) => normalizeFa(s)), ...cleanSymbols].filter(Boolean))];
+  if (mergedSymbols.length !== item.symbols.length) {
+    await ctx.db
+      .update(channelItem)
+      .set({ symbols: mergedSymbols })
+      .where(and(eq(channelItem.id, item.id), eq(channelItem.organizationId, ctx.organizationId)));
+  }
+
+  return resolved.length;
+}
+
+/** Toggles whether a pick counts toward watchlist/channel scoring. */
+export async function setChannelItemPickActive(ctx: WorkspaceCtx, pickId: string, active: boolean) {
+  const [updated] = await ctx.db
+    .update(channelItemPick)
+    .set({ active })
+    .where(and(eq(channelItemPick.id, pickId), eq(channelItemPick.organizationId, ctx.organizationId)))
+    .returning();
+  if (!updated) throw new Error("آیتم معرفی پیدا نشد.");
+  return updated;
+}
+
+/** Deletes a tracked pick from a channel post. */
+export async function deleteChannelItemPick(ctx: WorkspaceCtx, pickId: string) {
+  await ctx.db
+    .delete(channelItemPick)
+    .where(and(eq(channelItemPick.id, pickId), eq(channelItemPick.organizationId, ctx.organizationId)));
 }
 
 export async function getContextCursor(ctx: WorkspaceCtx) {
@@ -770,7 +986,7 @@ export async function mergeSignalToMainProposal(
   return created;
 }
 
-/** Full Phase 5 dashboard: inbox channels, context cursor, active items, evaluated Git branches, scorecards, and conflict radar. */
+/** Full Phase 5 dashboard: inbox channels, context cursor, active items, evaluated Git branches, scorecards, watchlist scorecards, and conflict radar. */
 export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSources, now = new Date()) {
   const [inboxChannels, cursor, activeItems, allRawItems, branchRows, actionRows, accounts] = await Promise.all([
     listInboxChannels(ctx),
@@ -796,6 +1012,16 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
     listAccounts(ctx),
   ]);
 
+  const itemIds = [...new Set([...allRawItems.map(({ item }) => item.id), ...activeItems.map((item) => item.id)])];
+  const rawPickRows =
+    itemIds.length > 0
+      ? await ctx.db
+          .select()
+          .from(channelItemPick)
+          .where(and(eq(channelItemPick.organizationId, ctx.organizationId), inArray(channelItemPick.itemId, itemIds)))
+          .orderBy(asc(channelItemPick.createdAt))
+      : [];
+
   const mainOverview = accounts.length > 0 ? await portfolioOverview(ctx, sources, accounts.map((a) => a.id), now) : null;
   const pricesBySymbol = new Map<string, bigint>();
   if (mainOverview) {
@@ -807,6 +1033,7 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
   // Refresh latest quotes & load daily price history for all referenced instruments
   const extraInsCodes = new Set<string>();
   for (const { item } of allRawItems) if (item.primaryInsCode) extraInsCodes.add(item.primaryInsCode);
+  for (const pick of rawPickRows) if (pick.insCode) extraInsCodes.add(pick.insCode);
   for (const action of actionRows) if (action.insCode) extraInsCodes.add(action.insCode);
   for (const branch of branchRows) {
     for (const pos of parseBasePositions(branch.basePositions)) if (pos.insCode) extraInsCodes.add(pos.insCode);
@@ -814,17 +1041,34 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
 
   const instrumentBySymbol = new Map<string, SignalInstrumentMeta>();
   const quotesBySymbol = new Map<string, SignalDailyQuote[]>();
+  let indexSeries: IndexDailyPoint[] = [];
+
+  const itemMetaById = new Map<string, { sourceId: string | null; sourceName: string; publishedAt: Date }>();
+  for (const { item, sourceName } of allRawItems) {
+    itemMetaById.set(item.id, { sourceId: item.sourceId, sourceName: sourceName ?? "منبع نامشخص", publishedAt: item.publishedAt });
+  }
+  for (const item of activeItems) {
+    if (!itemMetaById.has(item.id)) {
+      itemMetaById.set(item.id, { sourceId: item.sourceId, sourceName: item.sourceName, publishedAt: item.publishedAt });
+    }
+  }
+
+  let earliestTrackedDate = tehranDate(now);
+  for (const { item } of allRawItems) {
+    if (item.kind !== "signal_buy" && item.kind !== "signal_sell") continue;
+    const d = tehranDate(item.publishedAt);
+    if (d < earliestTrackedDate) earliestTrackedDate = d;
+  }
+  for (const pick of rawPickRows) {
+    const meta = itemMetaById.get(pick.itemId);
+    if (!meta) continue;
+    const d = tehranDate(meta.publishedAt);
+    if (d < earliestTrackedDate) earliestTrackedDate = d;
+  }
+  const historyFrom = shiftIsoDate(earliestTrackedDate, -5);
 
   if (extraInsCodes.size > 0) {
     const codeList = [...extraInsCodes];
-    let earliestSignalDate = tehranDate(now);
-    for (const { item } of allRawItems) {
-      if (item.kind !== "signal_buy" && item.kind !== "signal_sell") continue;
-      const d = tehranDate(item.publishedAt);
-      if (d < earliestSignalDate) earliestSignalDate = d;
-    }
-    const historyFrom = shiftIsoDate(earliestSignalDate, -5);
-
     const [insts, quotes] = await Promise.all([
       ctx.db
         .select({
@@ -857,7 +1101,11 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
       if (sym && q.closeRial > 0n) pricesBySymbol.set(sym, q.closeRial);
     }
 
-    const historyRows = await storedHistory(ctx.db, codeList, historyFrom).catch(() => []);
+    const [historyRows, loadedIndex] = await Promise.all([
+      storedHistory(ctx.db, codeList, historyFrom).catch(() => []),
+      rawPickRows.length > 0 ? loadTedpixSeries(ctx.db, sources, historyFrom, now).catch(() => []) : Promise.resolve([]),
+    ]);
+    indexSeries = loadedIndex;
     for (const row of historyRows) {
       const sym = symbolByCode.get(row.insCode);
       if (!sym) continue;
@@ -908,9 +1156,40 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
   const scorecards = computeSourceScorecards(scoreItems, pricesBySymbol, marketCtx);
   const radar = detectConsensusAndConflicts(scoreItems, 7, now);
 
+  const pickInputsByItem = new Map<string, PickScoreInput[]>();
+  const allPickInputs: PickScoreInput[] = [];
+  for (const pick of rawPickRows) {
+    const meta = itemMetaById.get(pick.itemId);
+    if (!meta) continue;
+    const sym = normalizeFa(pick.symbol);
+    const inputRow: PickScoreInput = {
+      id: pick.id,
+      itemId: pick.itemId,
+      sourceId: meta.sourceId,
+      sourceName: meta.sourceName,
+      symbol: sym,
+      stance: pick.stance,
+      baselinePriceRial: pick.baselinePriceRial,
+      active: pick.active,
+      publishedAt: meta.publishedAt,
+      instrument: instrumentBySymbol.get(sym) ?? null,
+    };
+    allPickInputs.push(inputRow);
+    const list = pickInputsByItem.get(pick.itemId) ?? [];
+    list.push(inputRow);
+    pickInputsByItem.set(pick.itemId, list);
+  }
+
+  const pickMarketCtx = { quotesBySymbol, latestPrices: pricesBySymbol, instrumentBySymbol, indexSeries, now };
+  const watchlistScorecards = computeWatchlistScorecards(allPickInputs, pickMarketCtx);
+
   const enrichedActiveItems = activeItems.map((item) => {
+    const itemPicks = pickInputsByItem.get(item.id) ?? [];
+    const pickBasket: PickBasketEvaluation | null =
+      itemPicks.some((p) => p.active) ? evaluatePickBasket(item.id, itemPicks, pickMarketCtx) : null;
+
     if (item.kind !== "signal_buy" && item.kind !== "signal_sell") {
-      return { ...item, evaluation: null };
+      return { ...item, evaluation: null, pickBasket };
     }
     const sym = item.primarySymbol ? normalizeFa(item.primarySymbol) : null;
     const evaluation = evaluateSignalLifecycle(
@@ -929,7 +1208,7 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
         now,
       },
     );
-    return { ...item, evaluation };
+    return { ...item, evaluation, pickBasket };
   });
 
   return {
@@ -938,8 +1217,143 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
     activeItems: enrichedActiveItems,
     branches,
     scorecards,
+    watchlistScorecards,
     radar,
     mainNetWorthRial: mainOverview?.totals.netWorthRial ?? 0n,
+  };
+}
+
+/** Loads one channel post with its evaluated watchlist picks, basket summary, and available shadow branches. */
+export async function getChannelPostDetail(ctx: WorkspaceCtx, sources: MarketSources, itemId: string, now = new Date()) {
+  const [[record], pickRows, branches] = await Promise.all([
+    ctx.db
+      .select({ item: channelItem, source: signalSource })
+      .from(channelItem)
+      .leftJoin(signalSource, and(eq(signalSource.id, channelItem.sourceId), eq(signalSource.organizationId, ctx.organizationId)))
+      .where(and(eq(channelItem.id, itemId), eq(channelItem.organizationId, ctx.organizationId)))
+      .limit(1),
+    ctx.db
+      .select()
+      .from(channelItemPick)
+      .where(and(eq(channelItemPick.itemId, itemId), eq(channelItemPick.organizationId, ctx.organizationId)))
+      .orderBy(asc(channelItemPick.createdAt)),
+    ctx.db
+      .select({ id: portfolioBranch.id, name: portfolioBranch.name })
+      .from(portfolioBranch)
+      .where(eq(portfolioBranch.organizationId, ctx.organizationId))
+      .orderBy(desc(portfolioBranch.createdAt)),
+  ]);
+
+  if (!record) return null;
+  const { item, source } = record;
+  const sourceName = source?.name ?? "پست کانال";
+
+  const insCodes = [...new Set(pickRows.map((p) => p.insCode).filter((c): c is string => Boolean(c)))];
+  const quotesBySymbol = new Map<string, SignalDailyQuote[]>();
+  const latestPrices = new Map<string, bigint>();
+  const instrumentBySymbol = new Map<string, SignalInstrumentMeta>();
+  let indexSeries: IndexDailyPoint[] = [];
+
+  if (insCodes.length > 0) {
+    const historyFrom = shiftIsoDate(tehranDate(item.publishedAt), -5);
+    const [insts, quotes] = await Promise.all([
+      ctx.db
+        .select({
+          insCode: instrument.insCode,
+          symbol: instrument.symbol,
+          market: instrument.market,
+          kind: instrument.kind,
+          name: instrument.name,
+          boardCode: instrument.boardCode,
+        })
+        .from(instrument)
+        .where(inArray(instrument.insCode, insCodes)),
+      refreshQuotes(ctx.db, sources, insCodes, now).catch(() => []),
+    ]);
+
+    const symbolByCode = new Map<string, string>();
+    for (const inst of insts) {
+      const sym = normalizeFa(inst.symbol);
+      symbolByCode.set(inst.insCode, sym);
+      instrumentBySymbol.set(sym, {
+        market: inst.market,
+        kind: inst.kind,
+        name: inst.name,
+        symbol: sym,
+        boardCode: inst.boardCode,
+      });
+    }
+    for (const q of quotes) {
+      const sym = symbolByCode.get(q.insCode);
+      if (sym && q.closeRial > 0n) latestPrices.set(sym, q.closeRial);
+    }
+
+    const [historyRows, loadedIndex] = await Promise.all([
+      storedHistory(ctx.db, insCodes, historyFrom).catch(() => []),
+      loadTedpixSeries(ctx.db, sources, historyFrom, now).catch(() => []),
+    ]);
+    indexSeries = loadedIndex;
+    for (const row of historyRows) {
+      const sym = symbolByCode.get(row.insCode);
+      if (!sym) continue;
+      const list = quotesBySymbol.get(sym) ?? [];
+      list.push({
+        tradeDate: row.tradeDate,
+        closeRial: row.closeRial,
+        lastRial: row.lastRial,
+        yesterdayRial: row.yesterdayRial,
+      });
+      quotesBySymbol.set(sym, list);
+    }
+  }
+
+  const pickMarketCtx = { quotesBySymbol, latestPrices, instrumentBySymbol, indexSeries, now };
+  const evaluatedPicks: (typeof channelItemPick.$inferSelect & { evaluation: PickEvaluation })[] = pickRows.map((row) => {
+    const sym = normalizeFa(row.symbol);
+    const evaluation = evaluatePick(
+      {
+        stance: row.stance,
+        baselinePriceRial: row.baselinePriceRial,
+        publishedAt: item.publishedAt,
+        instrument: instrumentBySymbol.get(sym) ?? null,
+      },
+      {
+        quotes: quotesBySymbol.get(sym),
+        latestPrice: latestPrices.get(sym) ?? null,
+        instrument: instrumentBySymbol.get(sym) ?? null,
+        indexSeries,
+        now,
+      },
+    );
+    return { ...row, evaluation };
+  });
+
+  const activePickInputs: PickScoreInput[] = pickRows
+    .filter((p) => p.active)
+    .map((p) => {
+      const sym = normalizeFa(p.symbol);
+      return {
+        id: p.id,
+        itemId: item.id,
+        sourceId: item.sourceId,
+        sourceName,
+        symbol: sym,
+        stance: p.stance,
+        baselinePriceRial: p.baselinePriceRial,
+        active: p.active,
+        publishedAt: item.publishedAt,
+        instrument: instrumentBySymbol.get(sym) ?? null,
+      };
+    });
+
+  const basket = activePickInputs.length > 0 ? evaluatePickBasket(item.id, activePickInputs, pickMarketCtx) : null;
+
+  return {
+    item,
+    source,
+    picks: evaluatedPicks,
+    basket,
+    branches,
   };
 }
 

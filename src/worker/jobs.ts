@@ -1,9 +1,9 @@
-import { isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Job } from "pg-boss";
 import { z } from "zod";
 
 import { db } from "@/db";
-import { ledgerEntry } from "@/db/schema";
+import { channelItem, channelItemPick, ledgerEntry } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { createBaleClient } from "@/lib/bale/client";
 import { listWorkspaceBaleLinks } from "@/lib/bale/link";
@@ -23,10 +23,33 @@ export type JobDefinition = {
   handler: (jobs: Job<object>[]) => Promise<void>;
 };
 
-/** Every instrument that appears in any ledger. */
+/** Every instrument tracked in any ledger, open channel signal, or active watchlist pick. */
 async function trackedInstruments(database: Db) {
-  const rows = await database.selectDistinct({ insCode: ledgerEntry.insCode }).from(ledgerEntry).where(isNotNull(ledgerEntry.insCode));
-  return rows.map((row) => row.insCode!);
+  const [ledgerRows, signalRows, pickRows] = await Promise.all([
+    database.selectDistinct({ insCode: ledgerEntry.insCode }).from(ledgerEntry).where(isNotNull(ledgerEntry.insCode)),
+    database
+      .selectDistinct({ insCode: channelItem.primaryInsCode })
+      .from(channelItem)
+      .where(
+        and(
+          isNotNull(channelItem.primaryInsCode),
+          eq(channelItem.outcomeStatus, "open"),
+          inArray(channelItem.kind, ["signal_buy", "signal_sell"]),
+        ),
+      ),
+    database
+      .selectDistinct({ insCode: channelItemPick.insCode })
+      .from(channelItemPick)
+      .where(and(isNotNull(channelItemPick.insCode), eq(channelItemPick.active, true))),
+  ]);
+
+  return [
+    ...new Set([
+      ...ledgerRows.map((row) => row.insCode!),
+      ...signalRows.map((row) => row.insCode!),
+      ...pickRows.map((row) => row.insCode!),
+    ]),
+  ];
 }
 
 export const backfillJobData = z.object({ insCode: z.string(), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) });

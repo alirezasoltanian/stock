@@ -15,10 +15,14 @@ import {
   bindInboxChannelByCode,
   channelsDashboard,
   checkSignalTargetsAndStops,
+  deleteChannelItemPick,
   forkBranchFromMain,
+  getChannelPostDetail,
   ingestChannelItem,
   listActiveChannelItems,
   mergeSignalToMainProposal,
+  promoteChannelItemPicks,
+  setChannelItemPickActive,
   updateContextCursor,
 } from "./service";
 
@@ -265,5 +269,113 @@ describe("Git-like shadow portfolio branches and merging to main via proposal", 
 
     // Clean up test item
     await ctx.db.delete(channelItem).where(eq(channelItem.id, pullback.item.id));
+  });
+
+  it("tracks multi-stock watchlist picks as an equal-weight basket with TEDPIX alpha and supports manual promote/toggle/delete", async () => {
+    const day0Sources = {
+      ...sources,
+      tsetmc: {
+        ...sources.tsetmc,
+        quote: async (insCode: string) => ({
+          tradeDate: "2027-01-03",
+          closeRial: insCode === FOLAD ? 6_000n : 10_000n,
+          lastRial: insCode === FOLAD ? 6_000n : 10_000n,
+          yesterdayRial: insCode === FOLAD ? 5_900n : 9_900n,
+        }),
+        indexHistory: async () => [{ tradeDate: "2027-01-03", value: "2000000" }],
+      },
+    } as unknown as MarketSources;
+
+    const watchlistSources = {
+      ...sources,
+      tsetmc: {
+        ...sources.tsetmc,
+        quote: async (insCode: string) => ({
+          tradeDate: "2027-01-04",
+          closeRial: insCode === FOLAD ? 6_600n : 10_000n, // FOLAD +10% from 6,000, SHABANDAR flat 10,000
+          lastRial: insCode === FOLAD ? 6_600n : 10_000n,
+          yesterdayRial: insCode === FOLAD ? 6_000n : 10_000n,
+        }),
+        indexHistory: async () => [
+          { tradeDate: "2027-01-03", value: "2000000" },
+          { tradeDate: "2027-01-04", value: "2020000" }, // +1% TEDPIX
+        ],
+      },
+    } as unknown as MarketSources;
+
+    // 1. Ingest a multi-stock analysis watchlist post after close on 2027-01-03 (Sunday)
+    const ingested = await ingestChannelItem(ws(), day0Sources, {
+      dedupeKey: "tg:-100eco:1",
+      source: { externalKey: "tg:-100eco", name: "Eco finance موسوی", origin: "telegram_copy", username: "ecofinance" },
+      kind: "analysis",
+      symbols: ["فولاد", "شبندر"],
+      primarySymbol: "فولاد",
+      picks: [
+        { symbol: "فولاد", stance: "bullish", note: "بنیادی قوی" },
+        { symbol: "شبندر", stance: "bullish", note: "واچ‌لیست پالایشی" },
+      ],
+      summary: "بررسی و تحلیل بنیادی نمادهای برتر واچ‌لیست",
+      rawText: "واچ‌لیست برتر: فولاد و شبندر",
+      publishedAt: new Date("2027-01-03T13:21:00Z"), // 16:51 Tehran (after close)
+    });
+    expect(ingested.pickCount).toBe(2);
+
+    // 2. Dashboard evaluates watchlist scorecard on next trading day (2027-01-04 after close)
+    const dash = await channelsDashboard(ws(), watchlistSources, new Date("2027-01-04T10:00:00Z"));
+    const card = dash.watchlistScorecards.find((c) => c.sourceName === "Eco finance موسوی");
+    expect(card).toBeDefined();
+    expect(card).toMatchObject({
+      totalBaskets: 1,
+      totalPicks: 2,
+      evaluatedBaskets: 1,
+      hitRate: 1,
+      alphaHitRate: 1,
+    });
+    // FOLAD: (6600-6000)/6000 - 1.25% = +8.75%; SHABANDAR: 0% - 1.25% = -1.25%; basket avg = +3.75%; alpha = +2.75%
+    expect(card!.avgReturnPercent).toBeCloseTo(3.75, 1);
+    expect(card!.avgAlphaPercent).toBeCloseTo(2.75, 1);
+
+    // 3. Post detail loads full pick table and basket summary
+    const detail = await getChannelPostDetail(ws(), watchlistSources, ingested.item.id, new Date("2027-01-04T10:00:00Z"));
+    expect(detail?.picks).toHaveLength(2);
+    expect(detail?.basket?.verdict).toBe("strong_win");
+
+    // 4. Disable شبندر from scoring -> basket now only evaluates فولاد (+8.75% net, +7.75% alpha)
+    const shabandarPick = detail!.picks.find((p) => p.symbol === "شبندر")!;
+    await setChannelItemPickActive(ws(), shabandarPick.id, false);
+    const afterDisable = await getChannelPostDetail(ws(), watchlistSources, ingested.item.id, new Date("2027-01-04T10:00:00Z"));
+    expect(afterDisable?.basket?.totalPicks).toBe(1);
+    expect(afterDisable?.basket?.netReturnPercent).toBeCloseTo(8.75, 1);
+
+    // 5. Delete شبندر pick & manually promote a legacy analysis post without picks
+    await deleteChannelItemPick(ws(), shabandarPick.id);
+    const legacyPost = await ingestChannelItem(ws(), day0Sources, {
+      dedupeKey: "tg:-100eco:2",
+      source: { externalKey: "tg:-100eco", name: "Eco finance موسوی", origin: "telegram_copy", username: "ecofinance" },
+      kind: "analysis",
+      symbols: ["فولاد"],
+      primarySymbol: "فولاد",
+      summary: "پست تحلیلی قدیمی بدون پیک خودکار",
+      rawText: "فولاد جذاب است",
+      publishedAt: new Date("2027-01-03T13:30:00Z"),
+    });
+    expect(legacyPost.pickCount).toBe(0);
+
+    const added = await promoteChannelItemPicks(ws(), watchlistSources, {
+      itemId: legacyPost.item.id,
+      symbols: ["فولاد"],
+      stance: "bullish",
+      now: new Date("2027-01-04T10:00:00Z"),
+    });
+    expect(added).toBe(1);
+
+    const afterPromote = await getChannelPostDetail(ws(), watchlistSources, legacyPost.item.id, new Date("2027-01-04T10:00:00Z"));
+    expect(afterPromote?.picks).toHaveLength(1);
+    expect(afterPromote?.picks[0].origin).toBe("manual");
+    expect(afterPromote?.picks[0].baselinePriceRial).toBe(6_000n); // picked up historical 2027-01-03 close!
+
+    // Clean up test items
+    await ctx.db.delete(channelItem).where(eq(channelItem.id, ingested.item.id));
+    await ctx.db.delete(channelItem).where(eq(channelItem.id, legacyPost.item.id));
   });
 });

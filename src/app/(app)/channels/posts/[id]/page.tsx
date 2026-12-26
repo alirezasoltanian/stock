@@ -1,42 +1,262 @@
-import { and, eq } from "drizzle-orm";
+import Link from "next/link";
 import { notFound } from "next/navigation";
+import { ArrowRightIcon } from "lucide-react";
 import { z } from "zod";
 
+import { PickRowControls, PostPicksPromoteForm } from "@/components/channels/channel-picks-controls";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { channelItem, signalSource } from "@/db/schema";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { ITEM_KIND_LABELS } from "@/lib/channels/engine";
+import {
+  PICK_STANCE_LABELS,
+  PICK_VERDICT_LABELS,
+  type PickCheckpoint,
+  type PickVerdict,
+} from "@/lib/channels/picks-engine";
 import { telegramPostLink } from "@/lib/channels/post-links";
-import { formatRial } from "@/lib/format";
+import { getChannelPostDetail } from "@/lib/channels/service";
+import { formatNumberFa, formatRial } from "@/lib/format";
+import { liveSources } from "@/lib/market/sources";
+
+function verdictVariant(verdict: PickVerdict): "default" | "secondary" | "destructive" | "outline" {
+  if (verdict === "strong_win") return "default";
+  if (verdict === "market_ride" || verdict === "defensive") return "secondary";
+  if (verdict === "loss") return "destructive";
+  return "outline";
+}
+
+function formatSignedPercent(value: number | null): string {
+  if (value === null) return "—";
+  return `${value > 0 ? "+" : ""}${value.toLocaleString("fa-IR")}٪`;
+}
+
+function CheckpointCell({ cp }: { cp: PickCheckpoint | null }) {
+  if (!cp) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span className={cp.netReturnPercent >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"} dir="ltr">
+      {formatSignedPercent(cp.netReturnPercent)}
+    </span>
+  );
+}
 
 export default async function ChannelPostPage({ params }: { params: Promise<{ id: string }> }) {
-  const { ctx } = await workspaceCtx({ portfolio: ["read"] });
+  const { ctx, workspace } = await workspaceCtx({ portfolio: ["read"] });
+  const editable = roleCan(workspace.role, { portfolio: ["write"] });
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
-  const [record] = await ctx.db.select({ item: channelItem, source: signalSource }).from(channelItem)
-    .leftJoin(signalSource, and(eq(signalSource.id, channelItem.sourceId), eq(signalSource.organizationId, ctx.organizationId)))
-    .where(and(eq(channelItem.id, id), eq(channelItem.organizationId, ctx.organizationId)));
-  if (!record) notFound();
-  const { item, source } = record;
+
+  const detail = await getChannelPostDetail(ctx, liveSources, id);
+  if (!detail) notFound();
+
+  const { item, source, picks, basket, branches } = detail;
   const original = item.postUrl ?? (source && telegramPostLink(item.dedupeKey, source));
-  const prices = [["ورود", item.entryPriceRial], ["هدف", item.targetPriceRial], ["حد ضرر", item.stopLossRial]] as const;
+  const prices = [
+    ["ورود", item.entryPriceRial],
+    ["هدف", item.targetPriceRial],
+    ["حد ضرر", item.stopLossRial],
+  ] as const;
+
+  const existingPickSymbols = new Set(picks.map((p) => p.symbol));
+  const suggestedSymbols = item.symbols.filter((s) => !existingPickSymbols.has(s));
+
   return (
-    <Card className="mx-auto max-w-2xl" dir="rtl">
-      <CardHeader>
-        <CardTitle>{source?.name ?? "پست کانال"} · {ITEM_KIND_LABELS[item.kind]}</CardTitle>
-        <CardDescription>دریافت در {item.createdAt.toLocaleString("fa-IR", { timeZone: "Asia/Tehran" })} · {item.symbols.join("، ")}</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-5 leading-8 wrap-anywhere">
-        <div className="flex flex-wrap gap-4 text-sm text-primary underline underline-offset-4">
-          {original && <a href={original} target="_blank" rel="noreferrer">پست اصلی ↗</a>}
-          {item.inboxUrl && <a href={item.inboxUrl} target="_blank" rel="noreferrer">پیام ورودی در بله ↗</a>}
-          {item.mediaFileKey && <a href={`/api/files/${item.mediaFileKey.split("/").map(encodeURIComponent).join("/")}?download=1`}>دریافت پیوست</a>}
-        </div>
-        {item.mediaType && !item.mediaFileKey && <p className="text-sm text-muted-foreground">مهلت نگهداری پیوست تمام شده است.</p>}
-        <section><h2 className="font-semibold">خلاصهٔ استخراج‌شده</h2><p>{item.summary || "خلاصه منقضی شده است."}</p></section>
-        <div className="flex flex-wrap gap-4">{prices.map(([label, price]) => price !== null && <span key={label}>{label} {formatRial(price)}</span>)}</div>
-        {item.rawText && <section><h2 className="font-semibold">متن اصلی پست</h2><p dir="auto" className="whitespace-pre-wrap">{item.rawText}</p></section>}
-      </CardContent>
-    </Card>
+    <div className="mx-auto grid max-w-4xl gap-5" dir="rtl">
+      <div className="flex items-center justify-between gap-2">
+        <Link href="/channels" className={buttonVariants({ variant: "outline", size: "sm" })}>
+          <ArrowRightIcon /> بازگشت به کانال‌ها
+        </Link>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            <span>
+              {source?.name ?? "پست کانال"} · {ITEM_KIND_LABELS[item.kind]}
+            </span>
+            {basket && <Badge variant={verdictVariant(basket.verdict)}>{PICK_VERDICT_LABELS[basket.verdict]}</Badge>}
+          </CardTitle>
+          <CardDescription>
+            دریافت در {item.createdAt.toLocaleString("fa-IR", { timeZone: "Asia/Tehran" })}
+            {item.symbols.length > 0 ? ` · ${item.symbols.join("، ")}` : ""}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5 leading-8 wrap-anywhere">
+          <div className="flex flex-wrap gap-4 text-sm text-primary underline underline-offset-4">
+            {original && (
+              <a href={original} target="_blank" rel="noreferrer">
+                پست اصلی ↗
+              </a>
+            )}
+            {item.inboxUrl && (
+              <a href={item.inboxUrl} target="_blank" rel="noreferrer">
+                پیام ورودی در بله ↗
+              </a>
+            )}
+            {item.mediaFileKey && (
+              <a href={`/api/files/${item.mediaFileKey.split("/").map(encodeURIComponent).join("/")}?download=1`}>دریافت پیوست</a>
+            )}
+          </div>
+          {item.mediaType && !item.mediaFileKey && <p className="text-sm text-muted-foreground">مهلت نگهداری پیوست تمام شده است.</p>}
+          <section>
+            <h2 className="font-semibold">خلاصهٔ استخراج‌شده</h2>
+            <p>{item.summary || "خلاصه منقضی شده است."}</p>
+          </section>
+          <div className="flex flex-wrap gap-4">
+            {prices.map(([label, price]) => price !== null && <span key={label}>{label} {formatRial(price)}</span>)}
+          </div>
+          {item.rawText && (
+            <section>
+              <h2 className="font-semibold">متن اصلی پست</h2>
+              <p dir="auto" className="whitespace-pre-wrap text-sm">
+                {item.rawText}
+              </p>
+            </section>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>پیگیری و امتیازدهی نمادهای معرفی‌شده (واچ‌لیست / سبد هم‌وزن)</CardTitle>
+          <CardDescription>
+            عملکرد هر نماد با کسر کارمزد واقعی بورس ایران (۱٫۲۵٪ برای خرید) در افق‌های ۵، ۲۰ و ۶۰ روز معاملاتی و آلفا نسبت به شاخص کل (TEDPIX) سنجیده می‌شود.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          {basket && (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">بازده خالص سبد هم‌وزن</div>
+                <div className="mt-1 text-lg font-bold tabular-nums" dir="ltr">
+                  {formatSignedPercent(basket.netReturnPercent)}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {formatNumberFa(basket.evaluatedPicks)} از {formatNumberFa(basket.totalPicks)} نماد ارزیابی‌شده
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">آلفا نسبت به شاخص کل (TEDPIX)</div>
+                <div className="mt-1 text-lg font-bold tabular-nums" dir="ltr">
+                  {formatSignedPercent(basket.alphaPercent)}
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  بازده شاخص: <span dir="ltr">{formatSignedPercent(basket.indexReturnPercent)}</span>
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">نرخ موفقیت نمادهای سبد</div>
+                <div className="mt-1 text-lg font-bold tabular-nums">
+                  {formatNumberFa(basket.winningPicks)} مثبت · {formatNumberFa(basket.alphaBeatPicks)} برتر از شاخص
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {formatNumberFa(basket.strongWinPicks)} موفقیت کامل
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-xs text-muted-foreground">ایستگاه‌های قفل‌شدهٔ سبد</div>
+                <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums">
+                  <span>
+                    ۵ روز: <strong dir="ltr">{formatSignedPercent(basket.horizon5dReturnPercent)}</strong>
+                  </span>
+                  <span>
+                    ۲۰ روز: <strong dir="ltr">{formatSignedPercent(basket.horizon20dReturnPercent)}</strong>
+                  </span>
+                  <span>
+                    ۶۰ روز: <strong dir="ltr">{formatSignedPercent(basket.horizon60dReturnPercent)}</strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {picks.length > 0 ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>نماد</TableHead>
+                  <TableHead>جهت</TableHead>
+                  <TableHead className="text-end">قیمت مبنا</TableHead>
+                  <TableHead className="text-end">۵ روزه</TableHead>
+                  <TableHead className="text-end">۲۰ روزه</TableHead>
+                  <TableHead className="text-end">۶۰ روزه</TableHead>
+                  <TableHead className="text-end">بازده معیار</TableHead>
+                  <TableHead className="text-end">آلفا (TEDPIX)</TableHead>
+                  <TableHead>وضعیت</TableHead>
+                  {editable && <TableHead className="text-end">اقدام</TableHead>}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {picks.map((pick) => {
+                  const ev = pick.evaluation;
+                  const basePrice = ev.baselinePriceRial ?? pick.baselinePriceRial;
+                  return (
+                    <TableRow key={pick.id} className={!pick.active ? "opacity-55" : undefined}>
+                      <TableCell>
+                        <div className="font-medium">{pick.symbol}</div>
+                        {pick.note && <div className="text-[11px] text-muted-foreground">{pick.note}</div>}
+                        {!pick.active && <div className="text-[11px] text-muted-foreground">خارج از امتیازدهی</div>}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={pick.stance === "bullish" ? "secondary" : "destructive"}>
+                          {PICK_STANCE_LABELS[pick.stance]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-end tabular-nums">{basePrice ? formatRial(basePrice) : "—"}</TableCell>
+                      <TableCell className="text-end tabular-nums">
+                        <CheckpointCell cp={ev.horizon5d} />
+                      </TableCell>
+                      <TableCell className="text-end tabular-nums">
+                        <CheckpointCell cp={ev.horizon20d} />
+                      </TableCell>
+                      <TableCell className="text-end tabular-nums">
+                        <CheckpointCell cp={ev.horizon60d} />
+                      </TableCell>
+                      <TableCell className="text-end tabular-nums" dir="ltr">
+                        {formatSignedPercent(ev.netReturnPercent)}
+                      </TableCell>
+                      <TableCell className="text-end tabular-nums" dir="ltr">
+                        {ev.alphaPercent === null ? (
+                          "—"
+                        ) : (
+                          <Badge variant={ev.alphaPercent > 0 ? "secondary" : "outline"}>
+                            {formatSignedPercent(ev.alphaPercent)}
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={verdictVariant(ev.verdict)}>{PICK_VERDICT_LABELS[ev.verdict]}</Badge>
+                      </TableCell>
+                      {editable && (
+                        <TableCell className="text-end">
+                          <PickRowControls
+                            pickId={pick.id}
+                            itemId={item.id}
+                            symbol={pick.symbol}
+                            stance={pick.stance}
+                            active={pick.active}
+                            baselinePriceRial={basePrice ? basePrice.toString() : null}
+                            branches={branches}
+                          />
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              هنوز نماد قابل پیگیری روی این پست ثبت نشده است. از بخش زیر می‌توانید نمادهای ذکرشده را به واچ‌لیست تبدیل کنید.
+            </p>
+          )}
+
+          {editable && <PostPicksPromoteForm itemId={item.id} suggestedSymbols={suggestedSymbols} />}
+        </CardContent>
+      </Card>
+    </div>
   );
 }

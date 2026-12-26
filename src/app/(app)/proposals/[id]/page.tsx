@@ -23,6 +23,7 @@ import { evaluatePersonalRules } from "@/lib/journal/rules-engine";
 import { buildPortfolioRuleSnapshot, listPersonalRules } from "@/lib/journal/service";
 import { liveSources } from "@/lib/market/sources";
 import { listAccounts } from "@/lib/portfolio/service";
+import { detectAccountTradeDuplicates, estimateProjectedCashRial } from "@/lib/proposals/duplicates";
 import { getProposal } from "@/lib/proposals/service";
 import { formatQuantityFa, formatQuantityPlain, isCryptoInsCode, tradeValueRial } from "@/lib/quantity";
 
@@ -75,6 +76,18 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
         <Badge variant={statusLabels[status].variant}>{statusLabels[status].label}</Badge>
       </div>
 
+      {item.status === "applied" && account && (
+        <Alert>
+          <AlertTitle>این پیشنهاد در دفتر کل ثبت شده است</AlertTitle>
+          <AlertDescription>
+            اگر موردی اشتباه یا تکراری ثبت شده، می‌توانید آن ردیف را از{" "}
+            <Link href={`/accounts/${account.id}#ledger`} className="font-medium underline underline-offset-4">
+              دفتر کل حساب {account.holderName} · {account.brokerName}
+            </Link>{" "}
+            با دکمهٔ «برگرداندن» خنثی کنید.
+          </AlertDescription>
+        </Alert>
+      )}
       {item.status === "failed" && item.error && (
         <Alert variant="destructive">
           <AlertTriangleIcon />
@@ -82,19 +95,25 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
           <AlertDescription>{item.error}</AlertDescription>
         </Alert>
       )}
-      {item.payload.warnings.length > 0 && (
-        <Alert>
-          <AlertTriangleIcon />
-          <AlertTitle>قبل از تأیید بخوانید</AlertTitle>
-          <AlertDescription>
-            <ul className="list-disc ps-4">
-              {item.payload.warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
-              ))}
-            </ul>
-          </AlertDescription>
-        </Alert>
-      )}
+      {(() => {
+        const displayWarnings =
+          item.kind === "trade_import" && status === "pending"
+            ? item.payload.warnings.filter((warning) => !warning.startsWith("هشدار ثبت تکراری:"))
+            : item.payload.warnings;
+        return displayWarnings.length > 0 ? (
+          <Alert>
+            <AlertTriangleIcon />
+            <AlertTitle>قبل از تأیید بخوانید</AlertTitle>
+            <AlertDescription>
+              <ul className="list-disc ps-4">
+                {displayWarnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        ) : null;
+      })()}
     </>
   );
 
@@ -217,6 +236,32 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
       .filter((trade) => trade.side === "sell")
       .reduce((sum, trade) => sum + tradeValueRial(trade.quantity, trade.priceRial, trade.insCode), 0n);
 
+    const liveDuplicateCheck =
+      status === "pending"
+        ? await detectAccountTradeDuplicates(
+            ctx,
+            item.payload.accountId,
+            item.payload.trades.map((trade, index) => ({
+              index,
+              insCode: trade.insCode,
+              symbol: trade.symbol,
+              side: trade.side,
+              date: trade.date,
+              quantity: trade.quantity,
+              priceRial: trade.priceRial,
+              executedTime: trade.executedTime,
+              note: trade.note,
+              excluded: trade.excluded,
+            })),
+            { excludeProposalId: item.id },
+          )
+        : null;
+    const projectedCash =
+      liveDuplicateCheck && included.length > 0
+        ? estimateProjectedCashRial(liveDuplicateCheck.currentCashRial, item.payload.trades)
+        : null;
+    const cashGoesNegative = Boolean(projectedCash && projectedCash.hasBuys && projectedCash.projectedCashRial < 0n);
+
     const ruleAlerts: { key: string; symbol: string; title: string; severity: "warn" | "hard"; status: "fail" | "needs_check"; message: string }[] = [];
     if (status === "pending" && included.length > 0) {
       const rules = (await listPersonalRules(ctx)).filter((rule) => rule.active);
@@ -261,6 +306,26 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
     return (
       <>
         {header}
+        {liveDuplicateCheck?.summaryWarning && (
+          <Alert variant="destructive">
+            <AlertTriangleIcon />
+            <AlertTitle>احتمال ثبت تکراری</AlertTitle>
+            <AlertDescription>
+              <p>{liveDuplicateCheck.summaryWarning}</p>
+            </AlertDescription>
+          </Alert>
+        )}
+        {cashGoesNegative && projectedCash && liveDuplicateCheck && (
+          <Alert variant="destructive">
+            <AlertTriangleIcon />
+            <AlertTitle>ماندهٔ نقد حساب با این ثبت منفی می‌شود</AlertTitle>
+            <AlertDescription>
+              ماندهٔ نقد فعلی {formatToman(liveDuplicateCheck.currentCashRial)} است و پس از ثبت این خریدها دست‌کم به{" "}
+              <span className="font-medium tabular-nums">{formatToman(projectedCash.projectedCashRial)}</span> می‌رسد. اگر این معامله‌ها تکراری
+              نیستند، مطمئن شوید واریز نقد یا تراز افتتاحیه را هم ثبت کرده‌اید.
+            </AlertDescription>
+          </Alert>
+        )}
         {ruleAlerts.length > 0 && (
           <Alert variant={ruleAlerts.some((alert) => alert.status === "fail" && alert.severity === "hard") ? "destructive" : "default"}>
             <ShieldAlertIcon />
@@ -311,7 +376,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
               editable={editable}
               sources={sourceOptions}
               holdersByInsCode={holdersByInsCode}
-              trades={item.payload.trades.map((trade) => ({
+              trades={item.payload.trades.map((trade, index) => ({
                 symbol: trade.symbol,
                 status: trade.status,
                 insCode: trade.insCode,
@@ -319,6 +384,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
                 candidates: trade.candidates,
                 side: trade.side,
                 date: isoToJalali(trade.date),
+                executedTime: trade.executedTime ?? null,
                 quantity: formatQuantityPlain(trade.quantity, trade.insCode),
                 priceRial: trade.priceRial.toString(),
                 strategyTags: trade.strategyTags.join("، "),
@@ -329,6 +395,10 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
                 })),
                 note: trade.note,
                 checkWarning: trade.checkWarning,
+                duplicateWarning:
+                  status === "pending"
+                    ? (liveDuplicateCheck?.matches.get(index)?.message ?? null)
+                    : (trade.duplicateWarning ?? null),
                 excluded: trade.excluded,
               }))}
             />

@@ -176,6 +176,13 @@
       "when": 1798215003000,
       "tag": "0024_market_bars",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798316400000,
+      "tag": "0025_channel_item_picks",
+      "breakpoints": true
     }
   ]
 }

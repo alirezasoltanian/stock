@@ -306,6 +306,45 @@ describe("trade import proposals", () => {
     expect(await loadEvents(ws(), [accountId])).toHaveLength(before.length);
     expect((await getProposal(ws(), id)).status).toBe("failed");
   });
+
+  it("flags duplicate trades against existing ledger entries, preserves execution time in note, and disables quick approve", async () => {
+    const first = await createTradeImportProposal(ws(), sources, {
+      accountId,
+      source: "screenshot",
+      trades: [
+        { symbol: "شبندر", side: "buy", date: "2026-11-28", executedTime: "10:10:57", quantity: 150n, priceRial: 12_100n },
+      ],
+    });
+    await approveProposal(ws(), sources, first.id);
+
+    const ledger = await loadEntries(ws(), [accountId]);
+    const recorded = ledger.find((e) => e.kind === "buy" && e.occurredOn === "2026-11-28" && e.quantity === 150n);
+    expect(recorded?.note).toContain("ساعت 10:10:57");
+
+    const duplicate = await createTradeImportProposal(ws(), sources, {
+      accountId,
+      source: "screenshot",
+      trades: [
+        { symbol: "شبندر", side: "buy", date: "2026-11-28", executedTime: "10:10:57", quantity: 150n, priceRial: 12_100n },
+      ],
+    });
+    const item = await getProposal(ws(), duplicate.id);
+    if (item.kind !== "trade_import") throw new Error("expected trade_import");
+    expect(item.payload.trades[0].duplicateWarning).toMatch(/تکراری/);
+    expect(item.payload.trades[0].duplicateWarning).toContain("10:10:57");
+    expect(item.payload.warnings[0]).toMatch(/تکراری/);
+
+    const summary = summarizeProposalRow(duplicate);
+    expect(summary.canQuickApprove).toBe(false);
+    expect(summary.reviewHint).toMatch(/تکراری/);
+
+    // Editing the trade to a different quantity clears the duplicate warning.
+    await updateTradeImport(ws(), duplicate.id, { trades: [{ index: 0, quantity: 250n }] });
+    const edited = await getProposal(ws(), duplicate.id);
+    if (edited.kind !== "trade_import") throw new Error("expected trade_import");
+    expect(edited.payload.trades[0].duplicateWarning).toBeNull();
+    expect(edited.payload.warnings).toEqual([]);
+  });
 });
 
 describe("cash move proposals", () => {

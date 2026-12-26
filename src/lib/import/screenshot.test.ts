@@ -66,20 +66,20 @@ describe("turning a screenshot reading into trade rows", () => {
     cashRial: null,
   };
 
-  it("extracts executed buy and sell trades with normalized symbols and Jalali dates", () => {
+  it("extracts executed buy and sell trades with normalized symbols, Jalali dates, and execution times", () => {
     const result = screenshotToTrades(
       {
         ...tradeBase,
         trades: [
-          { symbol: "فولاد", side: "buy", quantity: 1000, priceRial: 5200, dateJalali: "1405/08/22", feeRial: 19_302, taxRial: null },
-          { symbol: "شپنا", side: "sell", quantity: 500, priceRial: 6100, dateJalali: "۱۴۰۵/۰۸/۲۱", feeRial: null, taxRial: 15_250 },
+          { symbol: "فولاد", side: "buy", quantity: 1000, priceRial: 5200, dateJalali: "1405/08/22", time: "۱۰:۱۰:۵۷", feeRial: 19_302, taxRial: null },
+          { symbol: "شپنا", side: "sell", quantity: 500, priceRial: 6100, dateJalali: "۱۴۰۵/۰۸/۲۱", time: null, feeRial: null, taxRial: 15_250 },
         ],
       },
       "2026-11-15",
     );
     expect(result.trades).toEqual([
-      { symbol: "فولاد", side: "buy", quantity: 1000n, priceRial: 5200n, date: "2026-11-13", feeRial: 19_302n, taxRial: null },
-      { symbol: "شپنا", side: "sell", quantity: 500n, priceRial: 6100n, date: "2026-11-12", feeRial: null, taxRial: 15_250n },
+      { symbol: "فولاد", side: "buy", quantity: 1000n, priceRial: 5200n, date: "2026-11-13", executedTime: "10:10:57", feeRial: 19_302n, taxRial: null },
+      { symbol: "شپنا", side: "sell", quantity: 500n, priceRial: 6100n, date: "2026-11-12", executedTime: null, feeRial: null, taxRial: 15_250n },
     ]);
     expect(result.warnings).toEqual([]);
   });
