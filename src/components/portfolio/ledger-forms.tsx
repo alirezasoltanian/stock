@@ -18,6 +18,7 @@ import {
 import { OptionSelect } from "@/components/option-select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -34,14 +35,17 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 import { InstrumentPicker, type PickedInstrument } from "./instrument-picker";
 import { useAction } from "./use-action";
+import { CAPITAL_CASH_DUST_THRESHOLD_RIAL } from "@/lib/capital/engine";
 import { jalaliToIso, toLatinDigits } from "@/lib/dates";
 import { formatToman } from "@/lib/format";
 import { findTradeDuplicateMatches } from "@/lib/proposals/duplicate-match";
-import { isCryptoInsCode, parseQuantity } from "@/lib/quantity";
+import { isCryptoInsCode, parseQuantity, tradeValueRial } from "@/lib/quantity";
 
 function findSoleNamedCashSource(sources: AccountSourceOption[]) {
   const positive = sources.filter((s) => BigInt(s.cashRial) > 0n);
-  if (positive.length === 1 && !positive[0].isUnallocated) return positive[0];
+  const significant = positive.filter((s) => BigInt(s.cashRial) > CAPITAL_CASH_DUST_THRESHOLD_RIAL);
+  const pool = significant.length > 0 ? significant : positive;
+  if (pool.length === 1 && !pool[0].isUnallocated) return pool[0];
   return null;
 }
 
@@ -175,8 +179,68 @@ export function TradeDialog({
   const [note, setNote] = useState("");
   const [localSources, setLocalSources] = useState(sources);
   const [allocations, setAllocations] = useState<AllocationDraftRow[]>([]);
+  const [settleDustChecked, setSettleDustChecked] = useState(false);
   const { pending, execute } = useAction();
   const soleCashSource = findSoleNamedCashSource(localSources);
+
+  const liveCashAdjustment = useMemo(() => {
+    if (side !== "buy" || !quantity.trim() || !price.trim()) return null;
+    const cleanedPrice = toLatinDigits(price).replace(/[,،_\s]/g, "");
+    if (!/^\d+$/.test(cleanedPrice)) return null;
+    const priceRial = BigInt(cleanedPrice);
+    if (priceRial <= 0n) return null;
+    let qty: bigint;
+    try {
+      qty = parseQuantity(quantity, instrument?.insCode, 1n);
+    } catch {
+      return null;
+    }
+    const cleanedFee = toLatinDigits(fee).replace(/[,،_\s]/g, "");
+    const feeRial = cleanedFee && /^\d+$/.test(cleanedFee) ? BigInt(cleanedFee) : 0n;
+
+    const filledAllocs = allocations.filter((r) => r.capitalSourceId && r.value.trim());
+    let targetSource: AccountSourceOption | null = null;
+    let targetQty = qty;
+    if (filledAllocs.length === 1) {
+      targetSource = localSources.find((s) => !s.isUnallocated && s.sourceId === filledAllocs[0].capitalSourceId) ?? null;
+      try {
+        targetQty = parseQuantity(filledAllocs[0].value, instrument?.insCode, 1n);
+      } catch {
+        return null;
+      }
+      if (targetQty > qty) return null;
+    } else if (filledAllocs.length === 0 && soleCashSource) {
+      targetSource = soleCashSource;
+    }
+    if (!targetSource) return null;
+
+    const estCost = tradeValueRial(targetQty, priceRial, instrument?.insCode) + feeRial;
+    const sourceCash = BigInt(targetSource.cashRial);
+    const unallocatedCash = BigInt(localSources.find((s) => s.isUnallocated)?.cashRial ?? "0");
+    const diff = sourceCash - estCost;
+    if (diff > 0n && diff <= CAPITAL_CASH_DUST_THRESHOLD_RIAL) {
+      return {
+        kind: "sweep_dust_to_unallocated" as const,
+        sourceId: targetSource.sourceId,
+        label: `بازگرداندن باقیماندهٔ «${targetSource.name}» (حدود ${formatToman(diff)}${feeRial === 0n ? " قبل از کارمزد" : ""}) به پول آزاد تا ماندهٔ منبع صفر شود`,
+      };
+    }
+    if (diff < 0n && -diff <= CAPITAL_CASH_DUST_THRESHOLD_RIAL && unallocatedCash >= -diff) {
+      return {
+        kind: "top_up_from_unallocated" as const,
+        sourceId: targetSource.sourceId,
+        label: `تکمیل کسری «${targetSource.name}» (حدود ${formatToman(-diff)}${feeRial === 0n ? " بدون کارمزد" : ""}) از پول آزاد تا کل سهم یک‌جا روی این منبع ثبت شود`,
+      };
+    }
+    if (diff === 0n && feeRial === 0n && unallocatedCash > 0n) {
+      return {
+        kind: "top_up_from_unallocated" as const,
+        sourceId: targetSource.sourceId,
+        label: `تکمیل کارمزد خرید «${targetSource.name}» از پول آزاد تا کل سهم یک‌جا روی این منبع ثبت شود`,
+      };
+    }
+    return null;
+  }, [allocations, fee, instrument, localSources, price, quantity, side, soleCashSource]);
 
   const pickedHolders = side === "sell" && instrument ? (holdersByInsCode[instrument.insCode] ?? []) : undefined;
 
@@ -270,6 +334,17 @@ export function TradeDialog({
                   : "می‌توانید کل خرید یا بخشی از آن را از یک یا چند منبع (مثلاً اجاره مغازه و حقوق) تأمین کنید."
             }
           />
+          {liveCashAdjustment && (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-muted/30 p-3 text-xs">
+              <Checkbox
+                className="mt-0.5"
+                checked={settleDustChecked}
+                disabled={pending}
+                onCheckedChange={(next) => setSettleDustChecked(next === true)}
+              />
+              <span className="leading-relaxed">{liveCashAdjustment.label}</span>
+            </label>
+          )}
           <Field>
             <FieldLabel htmlFor="trade-fee">کارمزد (ریال)</FieldLabel>
             <Input id="trade-fee" value={fee} onChange={(event) => setFee(event.target.value)} placeholder="خالی بگذارید تا از جدول کارمزد حساب شود" {...numberInput} />
@@ -310,6 +385,10 @@ export function TradeDialog({
                     allocations: allocations
                       .filter((r) => r.capitalSourceId && r.value.trim())
                       .map((r) => ({ capitalSourceId: r.capitalSourceId, quantity: r.value })),
+                    cashAdjustment:
+                      settleDustChecked && liveCashAdjustment
+                        ? { sourceId: liveCashAdjustment.sourceId, kind: liveCashAdjustment.kind }
+                        : undefined,
                     note: note || undefined,
                   }),
                 {
@@ -319,6 +398,7 @@ export function TradeDialog({
                     setPrice("");
                     setFee("");
                     setAllocations([]);
+                    setSettleDustChecked(false);
                     setNote("");
                     setOpen(false);
                   },

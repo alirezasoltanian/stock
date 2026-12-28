@@ -13,7 +13,7 @@ const first = {
 it("rebases compounded returns and preserves missing quotes and calendar distances", () => {
   const common = { ...first, date: "2026-11-02", hasUsdt: true, usdtReturn: 0 };
   const [base, gap, end] = comparisonSeries([
-    first,
+    { ...first, hasIndex: false },
     common,
     { ...common, date: "2026-11-05", hasUsdt: false },
     { ...common, date: "2026-11-06", portfolioReturn: 0.21, indexReturn: 0.08, usdtReturn: 0.04 },
@@ -24,6 +24,18 @@ it("rebases compounded returns and preserves missing quotes and calendar distanc
   expect(end.portfolio).toBeCloseTo(0.1);
   expect(end.index).toBeCloseTo(-0.1);
   expect(end.usdt).toBeCloseTo(0.04);
+});
+
+it("uses the full TEDPIX window even when FX starts late and stocks have a newer quote", () => {
+  const series = comparisonSeries([
+    first,
+    { ...first, date: "2026-11-02", hasUsdt: true, usdtReturn: 0, portfolioReturn: 0.21, indexReturn: 0.26 },
+    { ...first, date: "2026-11-03", hasIndex: false, portfolioReturn: 0.5 },
+  ]);
+  expect(series.map(day => day.date)).toEqual(["2026-11-01", "2026-11-02"]);
+  expect(series[1].portfolio).toBeCloseTo(0.1);
+  expect(series[1].index).toBeCloseTo(0.05);
+  expect(series[1].usdt).toBeNull();
 });
 
 it("keeps available series when USDT is entirely absent", () => {

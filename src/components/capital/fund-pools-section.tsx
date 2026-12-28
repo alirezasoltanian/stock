@@ -5,7 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { formatMicroUnits } from "@/lib/capital/fund-engine";
@@ -17,6 +18,37 @@ import { liveSources } from "@/lib/market/sources";
 import { listAccounts, listPortfolios } from "@/lib/portfolio/service";
 
 import { FundUnitEventDialog, NewFundPoolDialog, ReverseFundEventButton } from "./capital-dialogs";
+
+const fundParticipantsColumns: DataTableColumn[] = [
+  { id: "sourceName", label: "سرمایه‌گذار / منبع", cellClassName: "font-medium" },
+  { id: "units", label: "تعداد واحد", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "share", label: "سهم از صندوق", align: "end", cellClassName: "tabular-nums" },
+  { id: "subscribed", label: "کل واریز", align: "end", cellClassName: "tabular-nums" },
+  { id: "redeemed", label: "کل برداشت", align: "end", cellClassName: "tabular-nums" },
+  { id: "currentValue", label: "ارزش امروز", align: "end", cellClassName: "font-medium tabular-nums" },
+  { id: "netProfit", label: "سود خالص", align: "end" },
+  { id: "returnPct", label: "بازده کل / XIRR", align: "end", cellClassName: "tabular-nums text-xs" },
+];
+
+const fundTranchesColumns: DataTableColumn[] = [
+  { id: "date", label: "تاریخ ورود", cellClassName: "tabular-nums" },
+  { id: "originalAmount", label: "مبلغ اولیه", align: "end", cellClassName: "tabular-nums" },
+  { id: "entryNav", label: "NAV ورود", align: "end", cellClassName: "tabular-nums" },
+  { id: "remainingUnits", label: "واحد باقی‌مانده", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "currentValue", label: "ارزش امروز", align: "end", cellClassName: "tabular-nums" },
+  { id: "growth", label: "رشد این مرحله", align: "end" },
+];
+
+const fundEventsColumns: DataTableColumn[] = [
+  { id: "date", label: "تاریخ", cellClassName: "tabular-nums" },
+  { id: "kind", label: "عملیات" },
+  { id: "sourceName", label: "منبع" },
+  { id: "amount", label: "مبلغ", align: "end", cellClassName: "tabular-nums" },
+  { id: "nav", label: "NAV", align: "end", cellClassName: "tabular-nums" },
+  { id: "units", label: "واحد", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "note", label: "یادداشت", cellClassName: "text-xs text-muted-foreground" },
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
 
 export async function FundPoolsSection() {
   const { ctx, workspace } = await workspaceCtx();
@@ -107,41 +139,39 @@ export async function FundPoolsSection() {
                   </p>
                 ) : (
                   <div className="grid gap-4">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>سرمایه‌گذار / منبع</TableHead>
-                          <TableHead className="text-end">تعداد واحد</TableHead>
-                          <TableHead className="text-end">سهم از صندوق</TableHead>
-                          <TableHead className="text-end">کل واریز</TableHead>
-                          <TableHead className="text-end">کل برداشت</TableHead>
-                          <TableHead className="text-end">ارزش امروز</TableHead>
-                          <TableHead className="text-end">سود خالص</TableHead>
-                          <TableHead className="text-end">بازده کل / XIRR</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {fund.participants.map((p) => (
-                          <TableRow key={p.capitalSourceId}>
-                            <TableCell className="font-medium">{p.sourceName}</TableCell>
-                            <TableCell className="text-end tabular-nums" dir="ltr">
-                              {formatMicroUnits(p.microUnits)}
-                            </TableCell>
-                            <TableCell className="text-end tabular-nums">{formatPercent(p.ownershipShare).replace(/^[+−]/, "")}</TableCell>
-                            <TableCell className="text-end tabular-nums">{formatToman(p.totalSubscribedRial)}</TableCell>
-                            <TableCell className="text-end tabular-nums">{formatToman(p.totalRedeemedRial)}</TableCell>
-                            <TableCell className="text-end font-medium tabular-nums">{formatToman(p.currentValueRial)}</TableCell>
-                            <TableCell className="text-end">
-                              <PnlText value={p.netProfitRial} />
-                            </TableCell>
-                            <TableCell className="text-end tabular-nums text-xs">
+                    <DataTable
+                      storageKey="fund-pool-participants"
+                      caption={`سرمایه‌گذاران ${fund.pool.name}`}
+                      columns={fundParticipantsColumns}
+                      rows={fund.participants.map((p) => ({
+                        id: p.capitalSourceId,
+                        cells: {
+                          sourceName: p.sourceName,
+                          units: formatMicroUnits(p.microUnits),
+                          share: formatPercent(p.ownershipShare).replace(/^[+−]/, ""),
+                          subscribed: formatToman(p.totalSubscribedRial),
+                          redeemed: formatToman(p.totalRedeemedRial),
+                          currentValue: formatToman(p.currentValueRial),
+                          netProfit: <PnlText value={p.netProfitRial} />,
+                          returnPct: (
+                            <>
                               <div>{formatPercent(p.simpleReturnPct)}</div>
                               {p.xirr !== null && <div className="text-muted-foreground">سالانه: {formatPercent(p.xirr)}</div>}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
+                            </>
+                          ),
+                        },
+                        sortValues: {
+                          sourceName: p.sourceName,
+                          units: bigintSortValue(p.microUnits),
+                          share: p.ownershipShare,
+                          subscribed: bigintSortValue(p.totalSubscribedRial),
+                          redeemed: bigintSortValue(p.totalRedeemedRial),
+                          currentValue: bigintSortValue(p.currentValueRial),
+                          netProfit: bigintSortValue(p.netProfitRial),
+                          returnPct: p.simpleReturnPct,
+                        },
+                      }))}
+                    />
 
                     <details className="rounded-lg border px-4 py-3">
                       <summary className="cursor-pointer text-sm font-medium">
@@ -151,35 +181,35 @@ export async function FundPoolsSection() {
                         {fund.participants.map((p) => (
                           <div key={p.capitalSourceId} className="grid gap-1">
                             <div className="text-sm font-medium">{p.sourceName}</div>
-                            <Table>
-                              <TableHeader>
-                                <TableRow>
-                                  <TableHead>تاریخ ورود</TableHead>
-                                  <TableHead className="text-end">مبلغ اولیه</TableHead>
-                                  <TableHead className="text-end">NAV ورود</TableHead>
-                                  <TableHead className="text-end">واحد باقی‌مانده</TableHead>
-                                  <TableHead className="text-end">ارزش امروز</TableHead>
-                                  <TableHead className="text-end">رشد این مرحله</TableHead>
-                                </TableRow>
-                              </TableHeader>
-                              <TableBody>
-                                {p.tranches.map((t) => (
-                                  <TableRow key={t.eventId}>
-                                    <TableCell className="tabular-nums">{formatJalali(t.date)}</TableCell>
-                                    <TableCell className="text-end tabular-nums">{formatToman(t.originalAmountRial)}</TableCell>
-                                    <TableCell className="text-end tabular-nums">{formatRial(t.entryNavRial)} ریال</TableCell>
-                                    <TableCell className="text-end tabular-nums" dir="ltr">
-                                      {formatMicroUnits(t.remainingMicroUnits)}
-                                    </TableCell>
-                                    <TableCell className="text-end tabular-nums">{formatToman(t.currentValueRial)}</TableCell>
-                                    <TableCell className="text-end">
+                            <DataTable
+                              storageKey="fund-pool-tranches"
+                              caption={`واریزهای ${p.sourceName}`}
+                              columns={fundTranchesColumns}
+                              rows={p.tranches.map((t) => ({
+                                id: t.eventId,
+                                cells: {
+                                  date: formatJalali(t.date),
+                                  originalAmount: formatToman(t.originalAmountRial),
+                                  entryNav: `${formatRial(t.entryNavRial)} ریال`,
+                                  remainingUnits: formatMicroUnits(t.remainingMicroUnits),
+                                  currentValue: formatToman(t.currentValueRial),
+                                  growth: (
+                                    <>
                                       <PnlText value={t.pnlRial} />{" "}
                                       <span className="text-xs text-muted-foreground tabular-nums">({formatPercent(t.returnPct)})</span>
-                                    </TableCell>
-                                  </TableRow>
-                                ))}
-                              </TableBody>
-                            </Table>
+                                    </>
+                                  ),
+                                },
+                                sortValues: {
+                                  date: t.date,
+                                  originalAmount: bigintSortValue(t.originalAmountRial),
+                                  entryNav: bigintSortValue(t.entryNavRial),
+                                  remainingUnits: bigintSortValue(t.remainingMicroUnits),
+                                  currentValue: bigintSortValue(t.currentValueRial),
+                                  growth: bigintSortValue(t.pnlRial),
+                                },
+                              }))}
+                            />
                           </div>
                         ))}
                       </div>
@@ -189,47 +219,44 @@ export async function FundPoolsSection() {
                       <details className="rounded-lg border px-4 py-3">
                         <summary className="cursor-pointer text-sm font-medium">تاریخچهٔ صدور و ابطال واحدها</summary>
                         <div className="mt-3">
-                          <Table>
-                            <TableHeader>
-                              <TableRow>
-                                <TableHead>تاریخ</TableHead>
-                                <TableHead>عملیات</TableHead>
-                                <TableHead>منبع</TableHead>
-                                <TableHead className="text-end">مبلغ</TableHead>
-                                <TableHead className="text-end">NAV</TableHead>
-                                <TableHead className="text-end">واحد</TableHead>
-                                <TableHead>یادداشت</TableHead>
-                                <TableHead />
-                              </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                              {fund.events.toReversed().map((ev) => (
-                                <TableRow key={ev.id} className={ev.reversed ? "text-muted-foreground line-through" : undefined}>
-                                  <TableCell className="tabular-nums">{formatJalali(ev.date)}</TableCell>
-                                  <TableCell>
-                                    <Badge variant={ev.kind === "subscription" ? "secondary" : "outline"}>
-                                      {ev.kind === "subscription" ? "صدور" : ev.kind === "redemption" ? "ابطال" : "برگشت"}
-                                    </Badge>
-                                  </TableCell>
-                                  <TableCell>{ev.sourceName}</TableCell>
-                                  <TableCell className="text-end tabular-nums">{ev.amountRial ? formatToman(ev.amountRial) : ""}</TableCell>
-                                  <TableCell className="text-end tabular-nums">{ev.navPerUnitRial ? `${formatRial(ev.navPerUnitRial)} ریال` : ""}</TableCell>
-                                  <TableCell className="text-end tabular-nums" dir="ltr">
-                                    {ev.units ?? ""}
-                                  </TableCell>
-                                  <TableCell className="text-xs text-muted-foreground">{ev.note ?? ""}</TableCell>
-                                  <TableCell className="text-end">
-                                    {canWrite && ev.kind !== "reversal" && !ev.reversed && (
+                          <DataTable
+                            storageKey="fund-pool-events"
+                            caption={`تاریخچهٔ واحدهای ${fund.pool.name}`}
+                            columns={fundEventsColumns}
+                            rows={fund.events.toReversed().map((ev) => {
+                              const kindLabel = ev.kind === "subscription" ? "صدور" : ev.kind === "redemption" ? "ابطال" : "برگشت";
+                              const parsedUnits = ev.units ? Number(ev.units.replace(/,/g, "")) : Number.NaN;
+                              return {
+                                id: ev.id,
+                                className: ev.reversed ? "text-muted-foreground line-through" : undefined,
+                                cells: {
+                                  date: formatJalali(ev.date),
+                                  kind: <Badge variant={ev.kind === "subscription" ? "secondary" : "outline"}>{kindLabel}</Badge>,
+                                  sourceName: ev.sourceName,
+                                  amount: ev.amountRial ? formatToman(ev.amountRial) : "",
+                                  nav: ev.navPerUnitRial ? `${formatRial(ev.navPerUnitRial)} ریال` : "",
+                                  units: ev.units ?? "",
+                                  note: ev.note ?? "",
+                                  actions:
+                                    canWrite && ev.kind !== "reversal" && !ev.reversed ? (
                                       <ReverseFundEventButton
                                         eventId={ev.id}
                                         description={`${ev.kind === "subscription" ? "صدور" : "ابطال"} ${ev.sourceName} در ${formatJalali(ev.date)}`}
                                       />
-                                    )}
-                                  </TableCell>
-                                </TableRow>
-                              ))}
-                            </TableBody>
-                          </Table>
+                                    ) : null,
+                                },
+                                sortValues: {
+                                  date: ev.date,
+                                  kind: kindLabel,
+                                  sourceName: ev.sourceName,
+                                  amount: bigintSortValue(ev.amountRial),
+                                  nav: bigintSortValue(ev.navPerUnitRial),
+                                  units: Number.isNaN(parsedUnits) ? ev.units ?? "" : parsedUnits,
+                                  note: ev.note ?? "",
+                                },
+                              };
+                            })}
+                          />
                         </div>
                       </details>
                     )}

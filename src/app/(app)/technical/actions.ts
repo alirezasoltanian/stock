@@ -10,6 +10,7 @@ import { liveSources } from "@/lib/market/sources";
 import { ensureInstrument } from "@/lib/market/service";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 import { watchRule } from "@/lib/technical/support";
+import { parseLevels } from "@/lib/technical/levels";
 
 import { revisions, syncBars, verifiedTail } from "@/lib/market/bar-service";
 import { adjustedSessions, evaluateAdjusted } from "@/lib/technical/watch-service";
@@ -71,11 +72,10 @@ export async function previewAdjusted(input: string) {
 export async function registerWatch(_old: string, form: FormData) {
   const { ctx, m } = await owner();
   const symbol = normalizeFa(String(form.get("symbol") ?? "")).trim();
-  const levels = toLatinDigits(String(form.get("levels") ?? ""))
-    .trim()
-    .split(/[،,\s]+/)
-    .map(Number)
-    .toSorted((a, b) => b - a);
+  const levels = parseLevels(form.getAll("levels").map(String));
+  if (!levels) return "هر حمایت را به ریال و با جداکنندهٔ هزارگان معتبر وارد کنید.";
+  if (form.get("basis") === "adjusted-close" && form.get("confirmedDay") !== form.get("day"))
+    return "مقیاس قیمت را تأیید کنید.";
   const pct = toLatinDigits(String(form.get("percent") ?? ""))
     .trim()
     .replace("٫", ".");

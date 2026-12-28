@@ -7,7 +7,8 @@ import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { capitalSourcesOverview } from "@/lib/capital/overview";
@@ -23,6 +24,26 @@ const kindLabels: Record<string, string> = {
   other: "سایر",
   unallocated: "تخصیص‌نیافته",
 };
+
+const activeSourcesColumns: DataTableColumn[] = [
+  { id: "name", label: "منبع", cellClassName: "font-medium" },
+  { id: "kind", label: "دسته" },
+  { id: "flows", label: "واریز / برداشت", align: "end", cellClassName: "tabular-nums text-xs" },
+  { id: "cash", label: "نقد فعلی", align: "end", cellClassName: "tabular-nums" },
+  { id: "equity", label: "ارزش سهام", align: "end", cellClassName: "tabular-nums" },
+  { id: "netWorth", label: "ارزش کل", align: "end", cellClassName: "font-medium tabular-nums" },
+  { id: "netProfit", label: "سود خالص", align: "end" },
+  { id: "twr", label: "بازده زمانی (TWR)", align: "end", cellClassName: "tabular-nums" },
+  { id: "xirr", label: "بازده سالانه (XIRR)", align: "end", cellClassName: "tabular-nums" },
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
+
+const archivedSourcesColumns: DataTableColumn[] = [
+  { id: "name", label: "منبع", cellClassName: "font-medium" },
+  { id: "netWorth", label: "ارزش فعلی", align: "end", cellClassName: "tabular-nums" },
+  { id: "netProfit", label: "سود خالص", align: "end" },
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
 
 export async function SourcesOverviewSection() {
   const { ctx, workspace } = await workspaceCtx();
@@ -93,25 +114,15 @@ export async function SourcesOverviewSection() {
               )}
             </Empty>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>منبع</TableHead>
-                  <TableHead>دسته</TableHead>
-                  <TableHead className="text-end">واریز / برداشت</TableHead>
-                  <TableHead className="text-end">نقد فعلی</TableHead>
-                  <TableHead className="text-end">ارزش سهام</TableHead>
-                  <TableHead className="text-end">ارزش کل</TableHead>
-                  <TableHead className="text-end">سود خالص</TableHead>
-                  <TableHead className="text-end">بازده زمانی (TWR)</TableHead>
-                  <TableHead className="text-end">بازده سالانه (XIRR)</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {activeReports.map((report) => (
-                  <TableRow key={report.sourceId}>
-                    <TableCell className="font-medium">
+            <DataTable
+              storageKey="sources-overview"
+              caption="منابع سرمایه"
+              columns={activeSourcesColumns}
+              rows={activeReports.map((report) => ({
+                id: report.sourceId,
+                cells: {
+                  name: (
+                    <>
                       <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className="underline-offset-4 hover:underline">
                         {report.name}
                       </Link>
@@ -129,48 +140,61 @@ export async function SourcesOverviewSection() {
                           )}
                         </div>
                       )}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={report.isUnallocated ? "outline" : "secondary"}>{kindLabels[report.kind] ?? report.kind}</Badge>
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums text-xs">
+                    </>
+                  ),
+                  kind: <Badge variant={report.isUnallocated ? "outline" : "secondary"}>{kindLabels[report.kind] ?? report.kind}</Badge>,
+                  flows: (
+                    <>
                       <div>واریز: {formatToman(report.depositsRial)}</div>
                       {report.withdrawalsRial > 0n && <div className="text-muted-foreground">برداشت: {formatToman(report.withdrawalsRial)}</div>}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">{formatToman(report.cashRial)}</TableCell>
-                    <TableCell className="text-end tabular-nums">{formatToman(report.liquidationValueRial)}</TableCell>
-                    <TableCell className="text-end font-medium tabular-nums">{formatToman(report.netWorthRial)}</TableCell>
-                    <TableCell className="text-end">
+                    </>
+                  ),
+                  cash: formatToman(report.cashRial),
+                  equity: formatToman(report.liquidationValueRial),
+                  netWorth: formatToman(report.netWorthRial),
+                  netProfit: (
+                    <>
                       <PnlText value={report.netProfitRial} />
                       {report.simpleReturnPct !== null && (
                         <div className="text-xs text-muted-foreground tabular-nums">{formatPercent(report.simpleReturnPct)}</div>
                       )}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">{formatPercent(report.twr)}</TableCell>
-                    <TableCell className="text-end tabular-nums">{formatPercent(report.xirr)}</TableCell>
-                    <TableCell className="text-end">
-                      <div className="flex items-center justify-end gap-1">
-                        {canWrite && !report.isUnallocated && report.kind !== "unallocated" && (
-                          <EditCapitalSourceDialog
-                            source={{
-                              id: report.sourceId,
-                              name: report.name,
-                              kind: report.kind,
-                              note: report.note,
-                              archived: report.archived,
-                            }}
-                          />
-                        )}
-                        <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
-                          جزئیات
-                          <ChevronLeftIcon />
-                        </Link>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                    </>
+                  ),
+                  twr: formatPercent(report.twr),
+                  xirr: formatPercent(report.xirr),
+                  actions: (
+                    <div className="flex items-center justify-end gap-1">
+                      {canWrite && !report.isUnallocated && report.kind !== "unallocated" && (
+                        <EditCapitalSourceDialog
+                          source={{
+                            id: report.sourceId,
+                            name: report.name,
+                            kind: report.kind,
+                            note: report.note,
+                            archived: report.archived,
+                          }}
+                        />
+                      )}
+                      <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
+                        جزئیات
+                        <ChevronLeftIcon />
+                      </Link>
+                    </div>
+                  ),
+                },
+                sortValues: {
+                  name: report.name,
+                  kind: kindLabels[report.kind] ?? report.kind,
+                  flows: bigintSortValue(report.depositsRial - report.withdrawalsRial),
+                  cash: bigintSortValue(report.cashRial),
+                  equity: bigintSortValue(report.liquidationValueRial),
+                  netWorth: bigintSortValue(report.netWorthRial),
+                  netProfit: bigintSortValue(report.netProfitRial),
+                  twr: report.twr,
+                  xirr: report.xirr,
+                },
+              }))}
+            />
           )}
 
           {archivedReports.length > 0 && (
@@ -179,50 +203,48 @@ export async function SourcesOverviewSection() {
                 منابع بایگانی‌شده ({formatNumberFa(archivedReports.length)})
               </summary>
               <div className="mt-3">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>منبع</TableHead>
-                      <TableHead className="text-end">ارزش فعلی</TableHead>
-                      <TableHead className="text-end">سود خالص</TableHead>
-                      <TableHead />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {archivedReports.map((report) => (
-                      <TableRow key={report.sourceId} className="text-muted-foreground">
-                        <TableCell className="font-medium">
-                          <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className="underline-offset-4 hover:underline">
-                            {report.name}
+                <DataTable
+                  storageKey="sources-archived"
+                  caption="منابع بایگانی‌شده"
+                  columns={archivedSourcesColumns}
+                  rows={archivedReports.map((report) => ({
+                    id: report.sourceId,
+                    className: "text-muted-foreground",
+                    cells: {
+                      name: (
+                        <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className="underline-offset-4 hover:underline">
+                          {report.name}
+                        </Link>
+                      ),
+                      netWorth: formatToman(report.netWorthRial),
+                      netProfit: <PnlText value={report.netProfitRial} />,
+                      actions: (
+                        <div className="flex items-center justify-end gap-1">
+                          {canWrite && !report.isUnallocated && report.kind !== "unallocated" && (
+                            <EditCapitalSourceDialog
+                              source={{
+                                id: report.sourceId,
+                                name: report.name,
+                                kind: report.kind,
+                                note: report.note,
+                                archived: report.archived,
+                              }}
+                            />
+                          )}
+                          <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
+                            جزئیات
+                            <ChevronLeftIcon />
                           </Link>
-                        </TableCell>
-                        <TableCell className="text-end tabular-nums">{formatToman(report.netWorthRial)}</TableCell>
-                        <TableCell className="text-end">
-                          <PnlText value={report.netProfitRial} />
-                        </TableCell>
-                        <TableCell className="text-end">
-                          <div className="flex items-center justify-end gap-1">
-                            {canWrite && !report.isUnallocated && report.kind !== "unallocated" && (
-                              <EditCapitalSourceDialog
-                                source={{
-                                  id: report.sourceId,
-                                  name: report.name,
-                                  kind: report.kind,
-                                  note: report.note,
-                                  archived: report.archived,
-                                }}
-                              />
-                            )}
-                            <Link href={`/sources/${encodeURIComponent(report.sourceId)}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
-                              جزئیات
-                              <ChevronLeftIcon />
-                            </Link>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                        </div>
+                      ),
+                    },
+                    sortValues: {
+                      name: report.name,
+                      netWorth: bigintSortValue(report.netWorthRial),
+                      netProfit: bigintSortValue(report.netProfitRial),
+                    },
+                  }))}
+                />
               </div>
             </details>
           )}

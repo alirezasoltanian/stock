@@ -136,4 +136,61 @@ describe("capital sources and transfers through proposals and assistant tools", 
     expect(report.name).toBe("حقوق");
     expect(report.byAccount).toHaveLength(2);
   });
+
+  it("exposes cashAdjustments in propose_trades and settles <= 900K Tomans shortfall via allocate_capital_source(settleWithUnallocated)", async () => {
+    const tools = buildTools(me(), mockSources);
+    const holder = await createHolder(me(), "تست دستیار تراز");
+    const mofid = await createBroker(me(), "مفید-دستیار");
+    const acc = (await createAccount(me(), { holderId: holder.id, brokerId: mofid.id })).id;
+    await recordOpeningBalance(me(), { accountId: acc, date: "2026-01-01", cashRial: 200_000_000n, positions: [] });
+
+    // Deposit 10M Tomans into رهن مغازه دستیار
+    const depProp = (await execTool(tools.propose_cash_moves, {
+      accountId: acc,
+      moves: [
+        { kind: "deposit", amountRial: 100_000_000, date: "2026-01-02", allocations: [{ sourceName: "رهن مغازه دستیار", amountRial: 100_000_000 }] },
+      ],
+    })) as { proposalId: string };
+    await approveProposal(me(), mockSources, depProp.proposalId);
+
+    // Propose buy of 10,300 shares @ 10,000 = 103M Rials (300K Toman shortfall <= 900K Tomans)
+    const buyProp = (await execTool(tools.propose_trades, {
+      accountId: acc,
+      trades: [
+        {
+          symbol: "پیاست",
+          side: "buy",
+          quantity: 10_300,
+          priceRial: 10_000,
+          date: "2026-01-03",
+          allocations: [{ sourceName: "رهن مغازه دستیار", quantity: 10_300 }],
+        },
+      ],
+    })) as { proposalId: string; cashAdjustments: { kind: string; sourceName: string }[] };
+    expect(buyProp.cashAdjustments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "top_up_from_unallocated", sourceName: "رهن مغازه دستیار" }),
+      ]),
+    );
+
+    // Approve WITHOUT allocations and retroactively allocate with settleWithUnallocated=true
+    const plainProp = (await execTool(tools.propose_trades, {
+      accountId: acc,
+      trades: [{ symbol: "پیاست", side: "buy", quantity: 10_300, priceRial: 10_000, date: "2026-01-03" }],
+    })) as { proposalId: string };
+    await approveProposal(me(), mockSources, plainProp.proposalId);
+
+    const entries = await loadEvents(me(), [acc]);
+    const buyEntry = entries.find((e) => e.event.kind === "buy")!;
+    const settled = (await execTool(tools.allocate_capital_source, {
+      accountId: acc,
+      sourceName: "رهن مغازه دستیار",
+      entries: [{ ledgerEntryId: buyEntry.event.id }],
+      settleWithUnallocated: true,
+    })) as { applied: boolean; afterCashRial: string; settledWithUnallocated: { kind: string; amountRial: string } | null };
+
+    expect(settled.applied).toBe(true);
+    expect(settled.afterCashRial).toBe("0");
+    expect(settled.settledWithUnallocated?.kind).toBe("top_up_from_unallocated");
+  });
 });

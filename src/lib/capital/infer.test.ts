@@ -166,4 +166,130 @@ describe("capital source automatic inference", () => {
     expect(pending.payload.trades[0].allocations).toEqual([]);
     expect(pending.payload.warnings.some((w) => w.includes("چند منبع دارای نقد"))).toBe(true);
   });
+
+  it("ignores parked dust cash (<= 900,000 Tomans) in a named source so future buys stay cleanly unallocated", async () => {
+    const holder = await createHolder(me(), "تست خُرده‌نقد");
+    const mofid = await createBroker(me(), "مفید-تست");
+    const accDust = (await createAccount(me(), { holderId: holder.id, brokerId: mofid.id })).id;
+    await recordOpeningBalance(me(), { accountId: accDust, date: "2026-12-01", cashRial: 0n, positions: [] });
+
+    const shopDeposit = await createCapitalSource(me(), { name: "رهن مغازه ۲", kind: "goal" });
+    // Deposit 10M Tomans (100M Rials) into رهن مغازه ۲
+    await recordCashMove(me(), {
+      accountId: accDust,
+      kind: "deposit",
+      date: "2026-12-10",
+      amountRial: 100_000_000n,
+      allocations: [{ capitalSourceId: shopDeposit.id, amountRial: 100_000_000n }],
+    });
+    // Buy 9.85M Tomans -> leaves 150K Tomans (1,500,000 Rials <= 9,000,000 Rials dust) in رهن مغازه ۲
+    await recordTrade(me(), {
+      accountId: accDust,
+      side: "buy",
+      insCode: PAYAZD,
+      date: "2026-12-11",
+      quantity: 3_234n,
+      priceRial: 30_450n,
+      feeRial: 24_700n,
+      allocations: [{ capitalSourceId: shopDeposit.id, quantity: 3_234n }],
+    });
+    // Deposit 20M Tomans unallocated cash for unrelated trading
+    await recordCashMove(me(), {
+      accountId: accDust,
+      kind: "deposit",
+      date: "2026-12-12",
+      amountRial: 200_000_000n,
+    });
+
+    // Future buy of another stock should NOT ask about رهن مغازه ۲ and should remain cleanly unallocated!
+    const created = await createTradeImportProposal(me(), mockSources, {
+      accountId: accDust,
+      source: "screenshot",
+      trades: [{ symbol: "فسوژ", side: "buy", date: "2026-12-15", quantity: 2_000n, priceRial: 35_680n, feeRial: 0n }],
+    });
+    const pending = await getProposal(me(), created.id);
+    if (pending.kind !== "trade_import") throw new Error("expected trade_import");
+    expect(pending.payload.trades[0].allocations).toEqual([]);
+    expect(pending.payload.warnings).toEqual([]);
+  });
+
+  it("supports one-click sweep_dust_to_unallocated and top_up_from_unallocated on proposal approval", async () => {
+    const holder = await createHolder(me(), "تست تراز");
+    const agah = await createBroker(me(), "آگاه-تست");
+    const accSettle = (await createAccount(me(), { holderId: holder.id, brokerId: agah.id })).id;
+    await recordOpeningBalance(me(), { accountId: accSettle, date: "2026-12-01", cashRial: 200_000_000n, positions: [] });
+
+    const rahnSweep = await createCapitalSource(me(), { name: "رهن تراز خُرده", kind: "goal" });
+    await recordCashMove(me(), {
+      accountId: accSettle,
+      kind: "deposit",
+      date: "2026-12-10",
+      amountRial: 100_000_000n,
+      allocations: [{ capitalSourceId: rahnSweep.id, amountRial: 100_000_000n }],
+    });
+
+    // 1) Slightly smaller buy (97.44M Rials -> leaves 2.56M Rials = 256K Tomans <= 900K Tomans) + sweep checkbox
+    const sweepProp = await createTradeImportProposal(me(), mockSources, {
+      accountId: accSettle,
+      source: "agent",
+      trades: [
+        {
+          symbol: "پیزد",
+          side: "buy",
+          date: "2026-12-11",
+          quantity: 3_200n,
+          priceRial: 30_450n,
+          feeRial: 0n,
+          allocations: [{ capitalSourceId: rahnSweep.id, sourceName: rahnSweep.name, quantity: 3_200n }],
+        },
+      ],
+    });
+    await approveProposal(me(), mockSources, sweepProp.id, new Date(), {
+      cashAdjustments: [{ sourceId: rahnSweep.id, kind: "sweep_dust_to_unallocated" }],
+    });
+    const afterSweep = await accountCapitalSnapshot(me(), accSettle);
+    const sweepSrc = afterSweep.sources.find((s) => s.sourceId === rahnSweep.id);
+    const unallocAfterSweep = afterSweep.sources.find((s) => s.isUnallocated);
+    expect(sweepSrc?.cashRial).toBe(0n);
+    expect(unallocAfterSweep?.cashRial).toBe(202_560_000n);
+
+    // 2) Slightly larger buy (103.53M Rials vs 100M Rials -> 353K Tomans shortfall <= 900K Tomans) + top-up checkbox
+    const rahnTopUp = await createCapitalSource(me(), { name: "رهن تراز کسری", kind: "goal" });
+    await recordCashMove(me(), {
+      accountId: accSettle,
+      kind: "deposit",
+      date: "2026-12-12",
+      amountRial: 100_000_000n,
+      allocations: [{ capitalSourceId: rahnTopUp.id, amountRial: 100_000_000n }],
+    });
+    const topUpProp = await createTradeImportProposal(me(), mockSources, {
+      accountId: accSettle,
+      source: "agent",
+      trades: [
+        {
+          symbol: "پیزد",
+          side: "buy",
+          date: "2026-12-13",
+          quantity: 3_400n,
+          priceRial: 30_450n,
+          feeRial: 0n,
+          allocations: [{ capitalSourceId: rahnTopUp.id, sourceName: rahnTopUp.name, quantity: 3_400n }],
+        },
+      ],
+    });
+    await approveProposal(me(), mockSources, topUpProp.id, new Date(), {
+      cashAdjustments: [{ sourceId: rahnTopUp.id, kind: "top_up_from_unallocated" }],
+    });
+    const afterTopUp = await accountCapitalSnapshot(me(), accSettle);
+    const topUpSrc = afterTopUp.sources.find((s) => s.sourceId === rahnTopUp.id);
+    const unallocAfterTopUp = afterTopUp.sources.find((s) => s.isUnallocated);
+    expect(topUpSrc?.cashRial).toBe(0n);
+    expect(unallocAfterTopUp?.cashRial).toBe(202_560_000n - 3_530_000n);
+    expect(afterTopUp.holdersByInsCode[PAYAZD]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sourceId: rahnSweep.id, quantity: 3_200n }),
+        expect.objectContaining({ sourceId: rahnTopUp.id, quantity: 3_400n }),
+      ]),
+    );
+  });
 });

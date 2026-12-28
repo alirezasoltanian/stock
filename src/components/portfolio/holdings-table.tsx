@@ -1,11 +1,12 @@
 import { AlertTriangleIcon, ClockIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn, type DataTableRow } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatJalali, formatPercent, formatRial, formatToman } from "@/lib/format";
 import type { portfolioOverview } from "@/lib/portfolio/overview";
-import { formatQuantityFa } from "@/lib/quantity";
+import { formatQuantityFa, formatQuantityPlain } from "@/lib/quantity";
 import { cn } from "@/lib/utils";
 
 type Row = Awaited<ReturnType<typeof portfolioOverview>>["rows"][number];
@@ -51,51 +52,61 @@ function PriceFlag({ row }: { row: Row }) {
   return null;
 }
 
+const holdingsColumns: DataTableColumn[] = [
+  { id: "symbol", label: "نماد" },
+  { id: "quantity", label: "تعداد", align: "end", cellClassName: "tabular-nums" },
+  { id: "avgPrice", label: "میانگین خرید", align: "end", cellClassName: "tabular-nums" },
+  { id: "breakEven", label: "قیمت سربه‌سر", align: "end", cellClassName: "tabular-nums text-muted-foreground" },
+  { id: "price", label: "قیمت پایانی", align: "end", cellClassName: "tabular-nums" },
+  { id: "value", label: "ارزش پس از کسر هزینه‌ی فروش", align: "end", cellClassName: "tabular-nums" },
+  { id: "pnl", label: "سود و زیان", align: "end" },
+  { id: "weight", label: "وزن", align: "end", cellClassName: "tabular-nums" },
+];
+
 export function HoldingsTable({ rows }: { rows: Row[] }) {
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>نماد</TableHead>
-          <TableHead className="text-end">تعداد</TableHead>
-          <TableHead className="text-end">میانگین خرید</TableHead>
-          <TableHead className="text-end">قیمت سربه‌سر</TableHead>
-          <TableHead className="text-end">قیمت پایانی</TableHead>
-          <TableHead className="text-end">ارزش پس از کسر هزینه‌ی فروش</TableHead>
-          <TableHead className="text-end">سود و زیان</TableHead>
-          <TableHead className="text-end">وزن</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => {
-          const pnlRatio =
-            row.unrealizedPnlRial !== null && row.costRial > 0n ? Number(row.unrealizedPnlRial) / Number(row.costRial) : null;
-          return (
-            <TableRow key={row.insCode}>
-              <TableCell>
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">{row.symbol}</span>
-                  <PriceFlag row={row} />
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {kindLabels[row.kind] ?? row.kind}
-                  {row.tradeDate && ` · ${formatJalali(row.tradeDate)}`}
-                </div>
-              </TableCell>
-              <TableCell className="text-end tabular-nums">{formatQuantityFa(row.quantity, row.insCode)}</TableCell>
-              <TableCell className="text-end tabular-nums">{formatRial(row.avgPriceRial)}</TableCell>
-              <TableCell className="text-end tabular-nums text-muted-foreground">{row.breakEvenRial === null ? "—" : formatRial(row.breakEvenRial)}</TableCell>
-              <TableCell className="text-end tabular-nums">{row.priceRial === null ? "—" : formatRial(row.priceRial)}</TableCell>
-              <TableCell className="text-end tabular-nums">{row.liquidationValueRial === null ? "—" : formatToman(row.liquidationValueRial)}</TableCell>
-              <TableCell className="text-end">
-                <PnlText value={row.unrealizedPnlRial} />
-                <div className="text-xs text-muted-foreground tabular-nums">{formatPercent(pnlRatio)}</div>
-              </TableCell>
-              <TableCell className="text-end tabular-nums">{formatPercent(row.weight).replace("+", "")}</TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
-  );
+  const tableRows: DataTableRow[] = rows.map((row) => {
+    const pnlRatio =
+      row.unrealizedPnlRial !== null && row.costRial > 0n ? Number(row.unrealizedPnlRial) / Number(row.costRial) : null;
+    return {
+      id: row.insCode,
+      cells: {
+        symbol: (
+          <>
+            <div className="flex items-center gap-2">
+              <span className="font-medium">{row.symbol}</span>
+              <PriceFlag row={row} />
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {kindLabels[row.kind] ?? row.kind}
+              {row.tradeDate && ` · ${formatJalali(row.tradeDate)}`}
+            </div>
+          </>
+        ),
+        quantity: formatQuantityFa(row.quantity, row.insCode),
+        avgPrice: formatRial(row.avgPriceRial),
+        breakEven: row.breakEvenRial === null ? "—" : formatRial(row.breakEvenRial),
+        price: row.priceRial === null ? "—" : formatRial(row.priceRial),
+        value: row.liquidationValueRial === null ? "—" : formatToman(row.liquidationValueRial),
+        pnl: (
+          <>
+            <PnlText value={row.unrealizedPnlRial} />
+            <div className="text-xs text-muted-foreground tabular-nums">{formatPercent(pnlRatio)}</div>
+          </>
+        ),
+        weight: formatPercent(row.weight).replace("+", ""),
+      },
+      sortValues: {
+        symbol: row.symbol,
+        quantity: Number(formatQuantityPlain(row.quantity, row.insCode)),
+        avgPrice: bigintSortValue(row.avgPriceRial),
+        breakEven: bigintSortValue(row.breakEvenRial),
+        price: bigintSortValue(row.priceRial),
+        value: bigintSortValue(row.liquidationValueRial),
+        pnl: bigintSortValue(row.unrealizedPnlRial),
+        weight: row.weight,
+      },
+    };
+  });
+
+  return <DataTable storageKey="holdings" caption="دارایی‌ها" columns={holdingsColumns} rows={tableRows} />;
 }

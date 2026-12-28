@@ -5,7 +5,7 @@ import { feeRate, fxDaily, indexDaily, instrument, priceDaily } from "@/db/schem
 import { createTestDb } from "@/test/db";
 
 import type { MarketSources } from "./sources";
-import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "./service";
+import { backfillHistory, ensureInstrument, performanceHistory, refreshQuotes, syncIndex, syncUsdt } from "./service";
 import type { DailyPrice } from "./tsetmc-parse";
 
 const FOLAD = "46348559193224090";
@@ -97,6 +97,20 @@ describe("refreshing quotes", () => {
 });
 
 describe("history and benchmarks", () => {
+  it("uses the last pre-halt close and shares the history request across portfolios", async () => {
+    let requests = 0;
+    const { sources } = fakeSources({
+      history: async () => {
+        requests++;
+        return [quote("2026-11-11", 4950n, 4810n), quote("2026-08-01", 4810n, 4700n), quote("2026-07-31", 4700n, 4500n)];
+      },
+    });
+    const read = () => performanceHistory(ctx.db, sources, [FOLAD], "2026-11-10", new Date("2026-11-13T09:00:00Z"));
+    const [rows] = await Promise.all([read(), read()]);
+    expect(requests).toBe(1);
+    expect(rows.map(row => row.tradeDate).toSorted()).toEqual(["2026-08-01", "2026-11-11"]);
+  });
+
   it("backfills official daily closes from a given date", async () => {
     const { sources } = fakeSources({
       history: async () => [quote("2026-11-11", 4950n, 4810n), quote("2026-11-10", 4810n, 4700n), quote("2026-11-09", 4700n, 4650n)],

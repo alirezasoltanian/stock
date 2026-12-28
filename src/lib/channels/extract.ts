@@ -149,6 +149,7 @@ export async function extractChannelSignal(input: {
 
 /** Extracts detailed content from a stored channel post attachment (PDF, image, or audio) on demand. */
 export async function readChannelAttachment(input: {
+  abortSignal?: AbortSignal;
   bytes: Uint8Array;
   mediaType: string;
   fileName?: string;
@@ -168,6 +169,7 @@ export async function readChannelAttachment(input: {
   ];
   const { text } = await generateText({
     model: modelFromConfig("vision", input.aiConfig),
+    abortSignal: input.abortSignal,
     system: READ_ATTACHMENT_INSTRUCTIONS,
     messages: [
       {

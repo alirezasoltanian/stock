@@ -57,8 +57,8 @@ export const backfillJobData = z.object({ insCode: z.string(), from: z.string().
 export const jobs: JobDefinition[] = [
   {
     name: "technical.support-close",
-    cron: "15 13,18 * * 6,0,1,2,3",
-    handler: async () => scanWatches(db, undefined, new Date(), Boolean(process.env.BALE_BOT_TOKEN?.trim())),
+    cron: "1-59/2 * * * *",
+    handler: async () => scanWatches(db, undefined, new Date(), Boolean(process.env.BALE_BOT_TOKEN?.trim()), true),
   },
   {
     name: "technical.support-notify",

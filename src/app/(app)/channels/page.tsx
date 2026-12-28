@@ -14,7 +14,8 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { ALLOCATION_MODE_LABELS, ITEM_KIND_LABELS } from "@/lib/channels/engine";
@@ -26,6 +27,36 @@ import { liveSources } from "@/lib/market/sources";
 import { listAccounts } from "@/lib/portfolio/service";
 
 export const metadata: Metadata = { title: "کانال‌ها و شاخه‌های آزمایشی" };
+
+const branchesColumns: DataTableColumn[] = [
+  { id: "name", label: "شاخه" },
+  { id: "allocationMode", label: "روش تخصیص", cellClassName: "text-xs text-muted-foreground" },
+  { id: "netWorth", label: "ارزش فعلی", align: "end", cellClassName: "tabular-nums" },
+  { id: "returnPercent", label: "بازده شاخه", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "alpha", label: "نسبت به دست‌نخورده (Alpha)", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "actionsCount", label: "معاملات", align: "end", cellClassName: "tabular-nums" },
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
+
+const signalScorecardsColumns: DataTableColumn[] = [
+  { id: "sourceName", label: "کانال / تحلیلگر", cellClassName: "font-medium" },
+  { id: "totalSignals", label: "کل سیگنال‌ها", align: "end", cellClassName: "tabular-nums" },
+  { id: "hitRate", label: "نرخ موفقیت", align: "end", cellClassName: "tabular-nums" },
+  { id: "avgReturnPercent", label: "میانگین بازده خالص", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "profitFactor", label: "Profit Factor", align: "end", cellClassName: "tabular-nums" },
+  { id: "targetsStops", label: "تارگت / استاپ", align: "end", cellClassName: "tabular-nums" },
+  { id: "flipFlopCount", label: "تغییر موضع", align: "end", cellClassName: "tabular-nums" },
+];
+
+const watchlistScorecardsColumns: DataTableColumn[] = [
+  { id: "sourceName", label: "کانال / تحلیلگر", cellClassName: "font-medium" },
+  { id: "totalBaskets", label: "سبد / نماد", align: "end", cellClassName: "tabular-nums" },
+  { id: "hitRate", label: "نرخ برد مطلق", align: "end", cellClassName: "tabular-nums" },
+  { id: "alphaHitRate", label: "غلبه بر شاخص", align: "end", cellClassName: "tabular-nums" },
+  { id: "avgReturnPercent", label: "میانگین بازده خالص", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "avgAlphaPercent", label: "میانگین آلفا (TEDPIX)", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "confidenceScore", label: "امتیاز تعدیل‌شده", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+];
 
 function verdictBadgeVariant(verdict: PickVerdict): "default" | "secondary" | "destructive" | "outline" {
   if (verdict === "strong_win") return "default";
@@ -123,51 +154,52 @@ export default async function ChannelsPage() {
               هنوز شاخه‌ای از `main` منشعب نشده است. با دکمهٔ «ساخت شاخهٔ جدید» می‌توانید شاخه‌ای برای یک کانال یا سناریو بسازید.
             </p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>شاخه</TableHead>
-                  <TableHead>روش تخصیص</TableHead>
-                  <TableHead className="text-end">ارزش فعلی</TableHead>
-                  <TableHead className="text-end">بازده شاخه</TableHead>
-                  <TableHead className="text-end">نسبت به دست‌نخورده (Alpha)</TableHead>
-                  <TableHead className="text-end">معاملات</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {dash.branches.map((branch) => {
-                  const alpha = branch.evaluation.alphaVsDoNothingPercent;
-                  return (
-                    <TableRow key={branch.id}>
-                      <TableCell>
+            <DataTable
+              storageKey="channels-branches"
+              caption="درخت شاخه‌های آزمایشی"
+              columns={branchesColumns}
+              rows={dash.branches.map((branch) => {
+                const alpha = branch.evaluation.alphaVsDoNothingPercent;
+                return {
+                  id: branch.id,
+                  cells: {
+                    name: (
+                      <>
                         <div className="font-medium">{branch.name}</div>
                         <div className="text-xs text-muted-foreground">
                           انشعاب از {formatJalali(branch.forkedOn)}
                           {branch.description ? ` · ${branch.description}` : ""}
                         </div>
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">{ALLOCATION_MODE_LABELS[branch.allocationMode]}</TableCell>
-                      <TableCell className="text-end tabular-nums">{formatToman(branch.evaluation.netWorthRial)}</TableCell>
-                      <TableCell className="text-end tabular-nums" dir="ltr">
+                      </>
+                    ),
+                    allocationMode: ALLOCATION_MODE_LABELS[branch.allocationMode],
+                    netWorth: formatToman(branch.evaluation.netWorthRial),
+                    returnPercent: (
+                      <>
                         {branch.evaluation.returnPercent > 0 ? "+" : ""}
                         {branch.evaluation.returnPercent.toLocaleString("fa-IR")}٪
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums" dir="ltr">
-                        <Badge variant={alpha >= 0 ? "secondary" : "destructive"}>
-                          {alpha > 0 ? "+" : ""}
-                          {alpha.toLocaleString("fa-IR")}٪
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums">{formatNumberFa(branch.actions.length)}</TableCell>
-                      <TableCell className="text-end">
-                        {editable && <DeleteBranchButton branchId={branch.id} name={branch.name} />}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                      </>
+                    ),
+                    alpha: (
+                      <Badge variant={alpha >= 0 ? "secondary" : "destructive"}>
+                        {alpha > 0 ? "+" : ""}
+                        {alpha.toLocaleString("fa-IR")}٪
+                      </Badge>
+                    ),
+                    actionsCount: formatNumberFa(branch.actions.length),
+                    actions: editable ? <DeleteBranchButton branchId={branch.id} name={branch.name} /> : null,
+                  },
+                  sortValues: {
+                    name: branch.name,
+                    allocationMode: ALLOCATION_MODE_LABELS[branch.allocationMode],
+                    netWorth: bigintSortValue(branch.evaluation.netWorthRial),
+                    returnPercent: branch.evaluation.returnPercent,
+                    alpha,
+                    actionsCount: branch.actions.length,
+                  },
+                };
+              })}
+            />
           )}
         </CardContent>
       </Card>
@@ -185,23 +217,16 @@ export default async function ChannelsPage() {
           {dash.scorecards.length === 0 ? (
             <p className="text-sm text-muted-foreground">با ثبت اولین سیگنال‌های خرید و فروش، کارنامهٔ هر کانال اینجا محاسبه می‌شود.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>کانال / تحلیلگر</TableHead>
-                  <TableHead className="text-end">کل سیگنال‌ها</TableHead>
-                  <TableHead className="text-end">نرخ موفقیت</TableHead>
-                  <TableHead className="text-end">میانگین بازده خالص</TableHead>
-                  <TableHead className="text-end">Profit Factor</TableHead>
-                  <TableHead className="text-end">تارگت / استاپ</TableHead>
-                  <TableHead className="text-end">تغییر موضع</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {dash.scorecards.map((card) => (
-                  <TableRow key={card.sourceId}>
-                    <TableCell className="font-medium">{card.sourceName}</TableCell>
-                    <TableCell className="text-end tabular-nums">
+            <DataTable
+              storageKey="channels-signal-scorecards"
+              caption="کارنامهٔ سیگنال‌های صریح کانال‌ها"
+              columns={signalScorecardsColumns}
+              rows={dash.scorecards.map((card) => ({
+                id: card.sourceId,
+                cells: {
+                  sourceName: card.sourceName,
+                  totalSignals: (
+                    <>
                       <div>{formatNumberFa(card.totalSignals)}</div>
                       {card.pendingSignals > 0 && (
                         <div className="text-[11px] text-muted-foreground">
@@ -211,26 +236,25 @@ export default async function ChannelsPage() {
                             : `${formatNumberFa(card.pendingSignals)} در انتظار`}
                         </div>
                       )}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      {card.hitRate === null ? "—" : `${Math.round(card.hitRate * 100).toLocaleString("fa-IR")}٪`}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums" dir="ltr">
-                      {formatSignedPercent(card.avgReturnPercent)}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      {card.profitFactor === null ? "—" : card.profitFactor.toLocaleString("fa-IR")}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      {formatNumberFa(card.targetsHit)} / {formatNumberFa(card.stopsHit)}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      {card.flipFlopCount > 0 ? <Badge variant="destructive">{formatNumberFa(card.flipFlopCount)}</Badge> : "۰"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                    </>
+                  ),
+                  hitRate: card.hitRate === null ? "—" : `${Math.round(card.hitRate * 100).toLocaleString("fa-IR")}٪`,
+                  avgReturnPercent: formatSignedPercent(card.avgReturnPercent),
+                  profitFactor: card.profitFactor === null ? "—" : card.profitFactor.toLocaleString("fa-IR"),
+                  targetsStops: `${formatNumberFa(card.targetsHit)} / ${formatNumberFa(card.stopsHit)}`,
+                  flipFlopCount: card.flipFlopCount > 0 ? <Badge variant="destructive">{formatNumberFa(card.flipFlopCount)}</Badge> : "۰",
+                },
+                sortValues: {
+                  sourceName: card.sourceName,
+                  totalSignals: card.totalSignals,
+                  hitRate: card.hitRate,
+                  avgReturnPercent: card.avgReturnPercent,
+                  profitFactor: card.profitFactor,
+                  targetsStops: card.targetsHit - card.stopsHit,
+                  flipFlopCount: card.flipFlopCount,
+                },
+              }))}
+            />
           )}
         </CardContent>
       </Card>
@@ -250,23 +274,16 @@ export default async function ChannelsPage() {
               هنوز واچ‌لیست یا معرفی قابل پیگیری ثبت نشده است؛ پیام‌های واچ‌لیست خودکار استخراج می‌شوند یا می‌توانید هر پست تحلیلی را از فید زیر به واچ‌لیست تبدیل کنید.
             </p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>کانال / تحلیلگر</TableHead>
-                  <TableHead className="text-end">سبد / نماد</TableHead>
-                  <TableHead className="text-end">نرخ برد مطلق</TableHead>
-                  <TableHead className="text-end">غلبه بر شاخص</TableHead>
-                  <TableHead className="text-end">میانگین بازده خالص</TableHead>
-                  <TableHead className="text-end">میانگین آلفا (TEDPIX)</TableHead>
-                  <TableHead className="text-end">امتیاز تعدیل‌شده</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {dash.watchlistScorecards.map((card) => (
-                  <TableRow key={card.sourceId}>
-                    <TableCell className="font-medium">{card.sourceName}</TableCell>
-                    <TableCell className="text-end tabular-nums">
+            <DataTable
+              storageKey="channels-watchlist-scorecards"
+              caption="کارنامهٔ واچ‌لیست‌ها و معرفی‌های کانال"
+              columns={watchlistScorecardsColumns}
+              rows={dash.watchlistScorecards.map((card) => ({
+                id: card.sourceId,
+                cells: {
+                  sourceName: card.sourceName,
+                  totalBaskets: (
+                    <>
                       <div>
                         {formatNumberFa(card.totalBaskets)} سبد · {formatNumberFa(card.totalPicks)} نماد
                       </div>
@@ -275,32 +292,32 @@ export default async function ChannelsPage() {
                           {formatNumberFa(card.evaluatedBaskets)} ارزیابی‌شده · {formatNumberFa(card.pendingBaskets)} در انتظار بازار
                         </div>
                       )}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      {card.hitRate === null ? "—" : `${Math.round(card.hitRate * 100).toLocaleString("fa-IR")}٪`}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      {card.alphaHitRate === null ? "—" : `${Math.round(card.alphaHitRate * 100).toLocaleString("fa-IR")}٪`}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums" dir="ltr">
-                      {formatSignedPercent(card.avgReturnPercent)}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums" dir="ltr">
-                      {card.avgAlphaPercent === null ? (
-                        "—"
-                      ) : (
-                        <Badge variant={card.avgAlphaPercent > 0 ? "secondary" : "destructive"}>
-                          {formatSignedPercent(card.avgAlphaPercent)}
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums" dir="ltr">
-                      {formatSignedPercent(card.confidenceScore)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                    </>
+                  ),
+                  hitRate: card.hitRate === null ? "—" : `${Math.round(card.hitRate * 100).toLocaleString("fa-IR")}٪`,
+                  alphaHitRate: card.alphaHitRate === null ? "—" : `${Math.round(card.alphaHitRate * 100).toLocaleString("fa-IR")}٪`,
+                  avgReturnPercent: formatSignedPercent(card.avgReturnPercent),
+                  avgAlphaPercent:
+                    card.avgAlphaPercent === null ? (
+                      "—"
+                    ) : (
+                      <Badge variant={card.avgAlphaPercent > 0 ? "secondary" : "destructive"}>
+                        {formatSignedPercent(card.avgAlphaPercent)}
+                      </Badge>
+                    ),
+                  confidenceScore: formatSignedPercent(card.confidenceScore),
+                },
+                sortValues: {
+                  sourceName: card.sourceName,
+                  totalBaskets: card.totalPicks,
+                  hitRate: card.hitRate,
+                  alphaHitRate: card.alphaHitRate,
+                  avgReturnPercent: card.avgReturnPercent,
+                  avgAlphaPercent: card.avgAlphaPercent,
+                  confidenceScore: card.confidenceScore,
+                },
+              }))}
+            />
           )}
         </CardContent>
       </Card>

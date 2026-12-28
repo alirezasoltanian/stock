@@ -211,30 +211,60 @@ export async function recordOpeningBalance(
   input: {
     accountId: string;
     date: string;
-    cashRial: bigint;
+    /** Optional/null when adding incremental opening positions without touching cash. */
+    cashRial?: bigint | null;
     /** `costRial` keeps the exact total when the average has decimals. */
     positions: { insCode: string; quantity: bigint; avgPriceRial: bigint; costRial?: bigint }[];
     note?: string;
+    /** When true, allows adding pre-existing holdings/cash even if the account already has opening entries. */
+    allowIncremental?: boolean;
   },
 ) {
   const events = await loadEvents(ctx, [input.accountId]);
   const reversed = new Set(events.flatMap((entry) => (entry.event.kind === "reversal" ? [entry.event.reversesEntryId] : [])));
-  const hasOpening = events.some(
-    (entry) => (entry.event.kind === "opening_cash" || entry.event.kind === "opening_position") && !reversed.has(entry.event.id),
+  const activeEvents = events.filter((entry) => entry.event.kind !== "reversal" && !reversed.has(entry.event.id));
+  const hasOpening = activeEvents.some(
+    (entry) => entry.event.kind === "opening_cash" || entry.event.kind === "opening_position",
   );
-  if (hasOpening) throw new Error("This account already has an opening balance; reverse it first to record a new one");
+  if (hasOpening && !input.allowIncremental) {
+    throw new Error("This account already has an opening balance; reverse it first to record a new one");
+  }
 
-  return recordEntries(ctx, input.accountId, [
-    { kind: "opening_cash", occurredOn: input.date, amountRial: input.cashRial, note: input.note ?? null },
-    ...input.positions.map((position) => ({
+  const drafts: EntryDraft[] = [];
+  const shouldRecordCash =
+    input.allowIncremental
+      ? input.cashRial !== undefined && input.cashRial !== null && input.cashRial > 0n
+      : input.cashRial !== undefined && input.cashRial !== null;
+
+  if (shouldRecordCash) {
+    drafts.push({
+      kind: "opening_cash",
+      occurredOn: input.date,
+      amountRial: input.cashRial!,
+      note: input.note ?? null,
+    });
+  }
+
+  const existingOpeningInsCodes = new Set(
+    activeEvents.flatMap((entry) => (entry.event.kind === "opening_position" ? [entry.event.insCode] : [])),
+  );
+  for (const position of input.positions) {
+    if (input.allowIncremental && existingOpeningInsCodes.has(position.insCode)) {
+      throw new Error(`موجودی اول‌دوره برای نماد ${position.insCode} قبلاً ثبت شده است؛ برای اصلاح آن ابتدا ردیف قبلی را برگردانید.`);
+    }
+    drafts.push({
       kind: "opening_position" as const,
       occurredOn: input.date,
       insCode: position.insCode,
       quantity: position.quantity,
       priceRial: position.avgPriceRial,
       amountRial: position.costRial ?? null,
-    })),
-  ]);
+      note: input.note ?? null,
+    });
+  }
+
+  if (drafts.length === 0) return [];
+  return recordEntries(ctx, input.accountId, drafts);
 }
 
 async function feeRows(db: Db): Promise<FeeRateRow[]> {

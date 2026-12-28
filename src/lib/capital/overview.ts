@@ -3,7 +3,7 @@ import { inArray } from "drizzle-orm";
 import { instrument } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
-import { ensureInstrument, refreshQuotes, storedHistory } from "@/lib/market/service";
+import { ensureInstrument, performanceHistory, refreshQuotes } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { feeSchedule, listAccounts, type WorkspaceCtx } from "@/lib/portfolio/service";
 import { dailyPerformance, valueHoldings, type HoldingRow } from "@/lib/portfolio/valuation";
@@ -130,7 +130,7 @@ export async function capitalSourcesOverview(
 
   // Load stored historical closes for TWR calculation across sources.
   const earliestDate = entries.length > 0 ? entries[0].date : null;
-  const priceHistory = earliestDate && insCodeList.length > 0 ? await storedHistory(ctx.db, insCodeList, earliestDate) : [];
+  const priceHistory = earliestDate ? await performanceHistory(ctx.db, sourcesApi, insCodeList, earliestDate, now) : [];
   const closesByIns = new Map<string, Map<string, bigint>>();
   for (const row of priceHistory) {
     const byDate = closesByIns.get(row.insCode) ?? new Map<string, bigint>();

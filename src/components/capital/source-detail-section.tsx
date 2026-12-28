@@ -7,12 +7,13 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { capitalSourcesOverview } from "@/lib/capital/overview";
 import { formatJalali, formatPercent, formatRial, formatToman } from "@/lib/format";
 import { liveSources } from "@/lib/market/sources";
-import { formatQuantityFa } from "@/lib/quantity";
+import { formatQuantityFa, formatQuantityPlain } from "@/lib/quantity";
 
 const flowLabels: Record<string, string> = {
   opening_cash: "نقد افتتاحیه",
@@ -24,6 +25,22 @@ const flowLabels: Record<string, string> = {
   transfer_in: "انتقال از کارگزاری دیگر",
   transfer_out: "انتقال به کارگزاری دیگر",
 };
+
+const sourceHoldingsColumns: DataTableColumn[] = [
+  { id: "symbol", label: "نماد", cellClassName: "font-medium" },
+  { id: "quantity", label: "تعداد", align: "end", cellClassName: "tabular-nums" },
+  { id: "avgPrice", label: "میانگین خرید (ریال)", align: "end", cellClassName: "tabular-nums" },
+  { id: "price", label: "قیمت پایانی (ریال)", align: "end", cellClassName: "tabular-nums" },
+  { id: "value", label: "ارزش خالص", align: "end", cellClassName: "tabular-nums" },
+  { id: "pnl", label: "سود و زیان باز", align: "end" },
+];
+
+const sourceCashFlowsColumns: DataTableColumn[] = [
+  { id: "date", label: "تاریخ", cellClassName: "tabular-nums" },
+  { id: "kind", label: "رویداد" },
+  { id: "amount", label: "مبلغ", align: "end", cellClassName: "tabular-nums" },
+  { id: "note", label: "یادداشت", cellClassName: "text-xs text-muted-foreground" },
+];
 
 export async function SourceDetailSection({ sourceId }: { sourceId: string }) {
   const { ctx } = await workspaceCtx();
@@ -91,35 +108,35 @@ export async function SourceDetailSection({ sourceId }: { sourceId: string }) {
           {report.holdings.length === 0 ? (
             <p className="text-sm text-muted-foreground">این منبع در حال حاضر سهم بازی ندارد.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>نماد</TableHead>
-                  <TableHead className="text-end">تعداد</TableHead>
-                  <TableHead className="text-end">میانگین خرید (ریال)</TableHead>
-                  <TableHead className="text-end">قیمت پایانی (ریال)</TableHead>
-                  <TableHead className="text-end">ارزش خالص</TableHead>
-                  <TableHead className="text-end">سود و زیان باز</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {report.holdings.map((h) => (
-                  <TableRow key={h.insCode}>
-                    <TableCell className="font-medium">
+            <DataTable
+              storageKey="source-detail-holdings"
+              caption="دارایی‌های فعلی منبع"
+              columns={sourceHoldingsColumns}
+              rows={report.holdings.map((h) => ({
+                id: h.insCode,
+                cells: {
+                  symbol: (
+                    <>
                       {h.symbol}
                       {h.name && <span className="ms-2 text-xs text-muted-foreground">{h.name}</span>}
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">{formatQuantityFa(h.quantity, h.insCode)}</TableCell>
-                    <TableCell className="text-end tabular-nums">{formatRial(h.avgPriceRial)}</TableCell>
-                    <TableCell className="text-end tabular-nums">{h.priceRial !== null ? formatRial(h.priceRial) : "—"}</TableCell>
-                    <TableCell className="text-end tabular-nums">{h.liquidationValueRial !== null ? formatToman(h.liquidationValueRial) : "—"}</TableCell>
-                    <TableCell className="text-end">
-                      {h.unrealizedPnlRial !== null ? <PnlText value={h.unrealizedPnlRial} /> : "—"}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                    </>
+                  ),
+                  quantity: formatQuantityFa(h.quantity, h.insCode),
+                  avgPrice: formatRial(h.avgPriceRial),
+                  price: h.priceRial !== null ? formatRial(h.priceRial) : "—",
+                  value: h.liquidationValueRial !== null ? formatToman(h.liquidationValueRial) : "—",
+                  pnl: h.unrealizedPnlRial !== null ? <PnlText value={h.unrealizedPnlRial} /> : "—",
+                },
+                sortValues: {
+                  symbol: h.symbol,
+                  quantity: Number(formatQuantityPlain(h.quantity, h.insCode)),
+                  avgPrice: bigintSortValue(h.avgPriceRial),
+                  price: bigintSortValue(h.priceRial),
+                  value: bigintSortValue(h.liquidationValueRial),
+                  pnl: bigintSortValue(h.unrealizedPnlRial),
+                },
+              }))}
+            />
           )}
         </CardContent>
       </Card>
@@ -162,30 +179,26 @@ export async function SourceDetailSection({ sourceId }: { sourceId: string }) {
           {report.cashFlows.length === 0 ? (
             <p className="text-sm text-muted-foreground">جریان نقدی مستقیمی ثبت نشده است.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>تاریخ</TableHead>
-                  <TableHead>رویداد</TableHead>
-                  <TableHead className="text-end">مبلغ</TableHead>
-                  <TableHead>یادداشت</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {report.cashFlows.toReversed().map((flow, idx) => (
-                  <TableRow key={`${flow.entryId}-${idx}`}>
-                    <TableCell className="tabular-nums">{formatJalali(flow.date)}</TableCell>
-                    <TableCell>
-                      <Badge variant={flow.amountRial >= 0n ? "secondary" : "outline"}>{flowLabels[flow.kind] ?? flow.kind}</Badge>
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">
-                      <PnlText value={flow.amountRial} />
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{flow.note ?? ""}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <DataTable
+              storageKey="source-detail-cashflows"
+              caption="خط زمانی ورود و خروج سرمایه"
+              columns={sourceCashFlowsColumns}
+              rows={report.cashFlows.toReversed().map((flow, idx) => ({
+                id: `${flow.entryId}-${idx}`,
+                cells: {
+                  date: formatJalali(flow.date),
+                  kind: <Badge variant={flow.amountRial >= 0n ? "secondary" : "outline"}>{flowLabels[flow.kind] ?? flow.kind}</Badge>,
+                  amount: <PnlText value={flow.amountRial} />,
+                  note: flow.note ?? "",
+                },
+                sortValues: {
+                  date: flow.date,
+                  kind: flowLabels[flow.kind] ?? flow.kind,
+                  amount: bigintSortValue(flow.amountRial),
+                  note: flow.note ?? "",
+                },
+              }))}
+            />
           )}
         </CardContent>
       </Card>

@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { tehranDate } from "@/lib/dates";
-import { parseMofidPortfolio } from "@/lib/import/mofid-excel";
+import { parseBrokerPortfolioExcel } from "@/lib/import/broker-excel";
 import { readScreenshot, screenshotToImport, screenshotToTrades } from "@/lib/import/screenshot";
 import { liveSources } from "@/lib/market/sources";
 import { LedgerRejectedError, listAccounts } from "@/lib/portfolio/service";
@@ -65,15 +65,15 @@ export async function startImportAction(formData: FormData): Promise<ImportResul
     const today = tehranDate();
     let created;
     if (isExcel) {
-      const parsed = await parseMofidPortfolio(bytes);
+      const parsed = await parseBrokerPortfolioExcel(bytes);
       created = await createOpeningImportProposal(ctx, liveSources, {
         accountId,
-        source: "mofid_excel",
+        source: parsed.source,
         date: today,
         cashRial: null,
         rows: parsed.rows,
         expectedTotalValueRial: parsed.totalValueRial,
-        warnings: ["مانده‌ی نقد در خروجی اکسل نیست؛ آن را از پنل کارگزاری بنویسید."],
+        warnings: ["مانده‌ی نقد در خروجی اکسل نیست؛ آن را از پنل کارگزاری بنویسید.", ...parsed.warnings],
         fileKey: stored.key,
       });
     } else {
@@ -258,12 +258,31 @@ export async function editCashMoveAction(input: z.input<typeof editCashMoveSchem
   }
 }
 
-export async function decideProposalAction(input: { proposalId: string; decision: "approve" | "reject" }): Promise<ActionResult> {
+const decideProposalSchema = z.object({
+  proposalId: z.uuid(),
+  decision: z.enum(["approve", "reject"]),
+  cashAdjustments: z
+    .array(
+      z.object({
+        sourceId: z.uuid(),
+        kind: z.enum(["sweep_dust_to_unallocated", "top_up_from_unallocated"]),
+      }),
+    )
+    .max(20)
+    .optional(),
+});
+
+export async function decideProposalAction(input: z.input<typeof decideProposalSchema>): Promise<ActionResult> {
   try {
     const { ctx } = await workspaceCtx({ proposal: ["approve"] });
-    const id = z.uuid().parse(input.proposalId);
-    if (input.decision === "approve") await approveProposal(ctx, liveSources, id);
-    else await rejectProposal(ctx, id);
+    const data = decideProposalSchema.parse(input);
+    if (data.decision === "approve") {
+      await approveProposal(ctx, liveSources, data.proposalId, new Date(), {
+        cashAdjustments: data.cashAdjustments,
+      });
+    } else {
+      await rejectProposal(ctx, data.proposalId);
+    }
     for (const path of ["/proposals", "/dashboard", "/portfolios", "/sources"]) revalidatePath(path, "layout");
     return { ok: true };
   } catch (error) {

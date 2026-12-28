@@ -107,13 +107,18 @@ export async function refreshQuotes(db: Db, sources: MarketSources, insCodes: st
 }
 
 /** Stores official daily closes on or after `fromIso`. Returns the number of days written. */
-export async function backfillHistory(db: Db, sources: MarketSources, insCode: string, fromIso: string, now = new Date()) {
+export async function backfillHistory(db: Db, sources: MarketSources, insCode: string, fromIso: string, now = new Date(), includePrior = false) {
   const rawDays = isCryptoInsCode(insCode)
     ? sources.nobitex?.history
       ? await sources.nobitex.history(insCode, fromIso)
       : []
     : await sources.tsetmc.history(insCode);
-  const days = rawDays.filter((day) => day.tradeDate >= fromIso);
+  const days = rawDays.filter((day) => day.tradeDate >= fromIso && day.closeRial > 0n);
+  if (includePrior && !days.some(day => day.tradeDate === fromIso)) {
+    // History is newest first. Even a long halt can span the start of the period.
+    const prior = rawDays.find(day => day.tradeDate < fromIso && day.closeRial > 0n);
+    if (prior) days.push(prior);
+  }
   if (days.length === 0) return 0;
   await db
     .insert(priceDaily)
@@ -133,7 +138,7 @@ export async function backfillHistory(db: Db, sources: MarketSources, insCode: s
 
 /** Stores recent TEDPIX closes. */
 export async function syncIndex(db: Db, sources: MarketSources, keepDays = 400) {
-  const days = (await sources.tsetmc.indexHistory()).slice(-keepDays);
+  const days = (await sources.tsetmc.indexHistory()).toSorted((a, b) => a.tradeDate.localeCompare(b.tradeDate)).slice(-keepDays);
   if (days.length === 0) return 0;
   await db
     .insert(indexDaily)
@@ -164,4 +169,51 @@ export async function storedHistory(db: Db, insCodes: string[], fromIso: string)
     .from(priceDaily)
     .where(and(inArray(priceDaily.insCode, insCodes), gte(priceDaily.tradeDate, fromIso)))
     .orderBy(priceDaily.tradeDate);
+}
+
+// A suspended instrument can legitimately have gaps. Share concurrent dashboard
+// requests and avoid downloading the entire exchange history on every render.
+type HistoryCheck = { until: number; work: Promise<number> };
+const historyChecks = new WeakMap<Db, Map<string, HistoryCheck>>();
+
+export async function performanceHistory(db: Db, sources: MarketSources, codes: string[], since: string, now: Date) {
+  if (!codes.length) return [];
+  const today = tehranDate(now);
+  const [stored, sessions] = await Promise.all([
+    storedHistory(db, codes, since),
+    db.select({ date: indexDaily.tradeDate }).from(indexDaily)
+      .where(and(eq(indexDaily.indexCode, TEDPIX_INS_CODE), gte(indexDaily.tradeDate, since), lt(indexDaily.tradeDate, today))),
+  ]);
+  const checks = historyChecks.get(db) ?? new Map<string, HistoryCheck>();
+  historyChecks.set(db, checks);
+  for (const [key, check] of checks) if (check.until <= now.getTime()) checks.delete(key);
+  const covered = new Map(codes.map(code => [code, new Set<string>()]));
+  for (const row of stored) if (row.closeRial > 0n) covered.get(row.insCode)?.add(row.tradeDate);
+  const missing = codes.filter(code => {
+    const dates = covered.get(code)!;
+    return !dates.has(since) || sessions.some(day => !dates.has(day.date));
+  });
+  if (!missing.length) return stored;
+
+  await Promise.all(missing.map(async code => {
+    const key = code + ":" + since;
+    let check = checks.get(key);
+    if (!check) {
+      check = { until: now.getTime() + 3_600_000, work: backfillHistory(db, sources, code, since, now, true) };
+      checks.set(key, check);
+    }
+    try {
+      if ((await check.work) === 0) checks.delete(key);
+    } catch {
+      checks.delete(key);
+      console.warn(`[market] history unavailable for ${code}`);
+    }
+  }));
+  const rows = await storedHistory(db, codes, since);
+  for (const code of missing) {
+    if (rows.some(row => row.insCode === code && row.tradeDate === since && row.closeRial > 0n)) continue;
+    const prior = await latestStored(db, code, since);
+    if (prior) rows.push(prior);
+  }
+  return rows;
 }

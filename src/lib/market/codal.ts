@@ -8,6 +8,9 @@ export type CodalLetter = {
   title: string;
   publishDateTime: string;
   url: string;
+  pdf?: string;
+  excel?: string;
+  attachments?: string;
 };
 
 type RawCodalResponse = {
@@ -18,11 +21,29 @@ type RawCodalResponse = {
     Title?: string;
     PublishDateTime?: string;
     Url?: string;
+    PdfUrl?: string;
+    ExcelUrl?: string;
+    AttachmentUrl?: string;
   }[];
 };
 
 const CODAL_BASE = "https://codal.ir";
 const CODAL_SEARCH_URL = "https://search.codal.ir/api/search/v2/q";
+
+function fileLink(path: string | undefined, prefix: string) {
+  if (!path) return;
+  const url = URL.parse(path, CODAL_BASE);
+  if (url?.href.startsWith(prefix)) return url.href;
+}
+
+export function reportButtons(letter: Pick<CodalLetter, "url" | "pdf" | "excel" | "attachments">) {
+  return [
+    { text: "📄 اصل گزارش", url: letter.url },
+    ...(letter.pdf ? [{ text: "PDF", url: letter.pdf }] : []),
+    ...(letter.excel ? [{ text: "اکسل", url: letter.excel }] : []),
+    ...(letter.attachments ? [{ text: "پیوست‌ها", url: letter.attachments }] : []),
+  ];
+}
 
 /** Parses JSON returned by search.codal.ir/api/search/v2/q. */
 export function parseCodalLetters(rawJson: string): CodalLetter[] {
@@ -44,13 +65,16 @@ export function parseCodalLetters(rawJson: string): CodalLetter[] {
       title: normalizeFa(item.Title),
       publishDateTime: (item.PublishDateTime ?? "").trim(),
       url,
+      pdf: fileLink(item.PdfUrl, CODAL_BASE + "/DownloadFile.aspx?"),
+      attachments: fileLink(item.AttachmentUrl, CODAL_BASE + "/Reports/Attachment.aspx?"),
+      excel: fileLink(item.ExcelUrl, "https://excel.codal.ir/service/Excel/"),
     });
   }
   return results;
 }
 
 /** Fetches recent Codal disclosures for one Persian stock symbol. */
-export async function fetchCodalLetters(symbol: string): Promise<CodalLetter[]> {
+export async function fetchCodalLetters(symbol: string, monthlyOnly = false): Promise<CodalLetter[]> {
   const params = new URLSearchParams({
     search: "true",
     PageNumber: "1",
@@ -60,7 +84,7 @@ export async function fetchCodalLetters(symbol: string): Promise<CodalLetter[]> 
     Publisher: "false",
     IsNotAudited: "false",
     Length: "-1",
-    Category: "-1",
+    Category: monthlyOnly ? "3" : "-1",
     CompanyState: "-1",
     CompanyType: "-1",
     Consolidatable: "true",

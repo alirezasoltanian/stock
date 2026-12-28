@@ -6,6 +6,7 @@ import { createPersonalRule } from "@/lib/journal/service";
 import type { MarketSources } from "@/lib/market/sources";
 import { upsertSkill } from "@/lib/skills/service";
 import { createAccount, createBroker, createHolder, recordCashMove, recordOpeningBalance, recordTrade } from "@/lib/portfolio/service";
+import { approveProposal } from "@/lib/proposals/service";
 import { createTestDb } from "@/test/db";
 
 import { buildTools } from "./tools";
@@ -410,5 +411,141 @@ describe("assistant tools", () => {
     });
     expect(readFile).toHaveBeenCalledTimes(1);
     expect(readAttachment).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks capital source over-allocation with split-to-fit and cover options, then applies clean split", async () => {
+    const holder = await createHolder(ws(), "تست-منبع");
+    const broker = await createBroker(ws(), "آگاه-تست");
+    const capAcc = (await createAccount(ws(), { holderId: holder.id, brokerId: broker.id })).id;
+
+    const dep = await recordCashMove(ws(), {
+      accountId: capAcc,
+      kind: "deposit",
+      date: "2026-12-16",
+      amountRial: 10_000_000n,
+      note: "رهن مغازه",
+    });
+    const buy1 = await recordTrade(ws(), {
+      accountId: capAcc,
+      side: "buy",
+      insCode: FOLAD,
+      date: "2026-12-16",
+      quantity: 1000n,
+      priceRial: 6000n,
+      feeRial: 0n,
+    });
+    const buy2 = await recordTrade(ws(), {
+      accountId: capAcc,
+      side: "buy",
+      insCode: FOLAD,
+      date: "2026-12-20",
+      quantity: 1000n,
+      priceRial: 5000n,
+      feeRial: 0n,
+    });
+
+    const tools = buildTools(ws(), sources);
+    // Total buys = 11M > 10M deposit -> must block and offer split (800 shares of buy2 = 4M exact!)
+    const blocked = await run(tools.allocate_capital_source, {
+      accountId: capAcc,
+      sourceName: "رهن مغازه",
+      kind: "goal",
+      entries: [{ ledgerEntryId: dep.id }, { ledgerEntryId: buy1.id }, { ledgerEntryId: buy2.id }],
+    });
+    expect(blocked).toMatchObject({
+      applied: false,
+      blocked: true,
+      reason: "insufficient_source_cash",
+      deficitRial: "1000000",
+    });
+    expect(blocked.splitSuggestions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entryId: buy2.id,
+          fitQuantity: "800",
+          remainderQuantity: "200",
+          remainingDustRial: "0",
+        }),
+      ]),
+    );
+
+    // Apply the suggested split: 800 shares of buy2 on رهن مغازه (200 remain unallocated) -> 0 rial dust!
+    const applied = await run(tools.allocate_capital_source, {
+      accountId: capAcc,
+      sourceName: "رهن مغازه",
+      kind: "goal",
+      entries: [
+        { ledgerEntryId: dep.id },
+        { ledgerEntryId: buy1.id },
+        { ledgerEntryId: buy2.id, quantity: 800 },
+      ],
+    });
+    expect(applied).toMatchObject({
+      applied: true,
+      sourceName: "رهن مغازه",
+      afterCashRial: "0",
+    });
+  });
+
+  it("flags missing holdings on sells and supports incremental pre-existing holdings via propose_opening_positions", async () => {
+    const MOJ = "9988776655";
+    await ctx.db.insert(instrument).values({ insCode: MOJ, symbol: "موج", name: "صندوق اهرمی موج", market: "ifb", kind: "etf_equity" });
+    const customSources = {
+      ...sources,
+      tsetmc: {
+        ...sources.tsetmc,
+        search: async (query: string) =>
+          query === "موج"
+            ? [{ insCode: MOJ, symbol: "موج", name: "صندوق اهرمی موج", market: "ifb" }]
+            : sources.tsetmc.search(query),
+        info: async (insCode: string) => ({
+          insCode,
+          symbol: insCode === MOJ ? "موج" : "فولاد",
+          name: insCode === MOJ ? "صندوق اهرمی موج" : "فولاد مبارکه",
+          isin: null,
+          market: insCode === MOJ ? "ifb" : "tse",
+          kind: insCode === MOJ ? "etf_equity" : "stock",
+          boardCode: null,
+          sectorName: null,
+          strikeRial: null,
+          expiresOn: null,
+          contractSize: null,
+        }),
+      },
+    } as unknown as MarketSources;
+
+    const tools = buildTools(ws(), customSources);
+    // Selling موج when not in ledger must return missingHoldings warning!
+    const sellAttempt = await run(tools.propose_trades, {
+      accountId,
+      trades: [{ symbol: "موج", side: "sell", quantity: 1500, priceRial: 181505, date: "2026-12-26" }],
+    });
+    expect(sellAttempt.missingHoldings).toEqual([
+      expect.objectContaining({
+        symbol: "موج",
+        heldQuantity: "0",
+        requiredQuantity: "1500",
+        shortfallQuantity: "1500",
+      }),
+    ]);
+
+    // Add pre-existing موج incrementally even though accountId already has an opening balance!
+    const openProp = await run(tools.propose_opening_positions, {
+      accountId,
+      date: "2026-12-25",
+      positions: [{ symbol: "موج", quantity: 5000, avgPriceRial: 73189 }],
+    });
+    expect(openProp).toMatchObject({
+      proposalId: expect.any(String),
+      incremental: true,
+    });
+    await approveProposal(ws(), customSources, openProp.proposalId as string);
+
+    // Now proposing the sell of موج has ZERO missingHoldings!
+    const sellReady = await run(tools.propose_trades, {
+      accountId,
+      trades: [{ symbol: "موج", side: "sell", quantity: 1500, priceRial: 181505, date: "2026-12-26" }],
+    });
+    expect(sellReady.missingHoldings).toEqual([]);
   });
 });

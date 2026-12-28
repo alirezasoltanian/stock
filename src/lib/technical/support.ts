@@ -19,6 +19,9 @@ export const watchRule = z
 export type WatchRule = z.infer<typeof watchRule>;
 export type Phase = "waiting" | "near" | "broken";
 export type Snapshot = {
+  historyStart?: string;
+  samples?: number;
+  rsiDelta?: number | null;
   levels?: number[];
   date: string;
   price: number;
@@ -54,6 +57,20 @@ export function summary(s: Snapshot, rule: WatchRule) {
       ? "همهٔ حمایت‌ها شکسته شده‌اند"
       : (s.states[next] === "near" ? "در محدودهٔ بررسی " : "حمایت بعدی ") + (s.levels ?? rule.supports)[next],
     "RSI14 " + (s.rsi?.toFixed(1) ?? "—") + " · نسبت حجم به ۲۰ جلسهٔ قبل " + (s.volumeRatio?.toFixed(2) ?? "—"),
+    ...(s.samples
+      ? [
+          "سابقه از " +
+            s.historyStart +
+            " · " +
+            s.samples +
+            " جلسه · " +
+            (s.rsiDelta == null
+              ? "سابقه برای مقایسهٔ RSI کافی نیست"
+              : "اختلاف RSI با ۲۱ جلسهٔ آخر " +
+                s.rsiDelta.toFixed(2) +
+                (s.rsiDelta >= 1 ? " · حساس به طول سابقه" : "")),
+        ]
+      : []),
   ].join("\n");
 }
 
@@ -62,9 +79,16 @@ export function indicators(rows: Session[]) {
   const rsi = new RSI(14),
     volume = new SMA(20);
   let mean: number | null = null;
-  return rows.map((row) => {
+  return rows.map((row, index) => {
     const volumeRatio: number | null = mean ? row.volume / mean : null;
     mean = volume.add(row.volume);
-    return { ...row, rsi: rsi.add(row.price), volumeRatio };
+    const value = rsi.add(row.price);
+    let rsiDelta: number | null = null;
+    if (index >= 21 && value !== null) {
+      const recent = new RSI(14);
+      for (let j = index - 20; j < index; j++) recent.add(rows[j].price);
+      rsiDelta = Math.abs(recent.add(row.price)! - value);
+    }
+    return { ...row, rsi: value, volumeRatio, historyStart: rows[0].date, samples: index + 1, rsiDelta };
   });
 }

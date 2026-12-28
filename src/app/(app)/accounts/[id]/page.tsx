@@ -18,7 +18,8 @@ import { HoldingsTable, PnlText } from "@/components/portfolio/holdings-table";
 import { CashDialog, OpeningBalanceForm, ReverseEntryButton, TradeDialog } from "@/components/portfolio/ledger-forms";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { instrument } from "@/db/schema";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
@@ -32,6 +33,17 @@ import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
 import { formatQuantityFa, formatQuantityPlain } from "@/lib/quantity";
 
 export const metadata: Metadata = { title: "حساب" };
+
+const ledgerColumns: DataTableColumn[] = [
+  { id: "date", label: "تاریخ", cellClassName: "tabular-nums" },
+  { id: "event", label: "رویداد" },
+  { id: "symbol", label: "نماد" },
+  { id: "quantity", label: "تعداد", align: "end", cellClassName: "tabular-nums" },
+  { id: "price", label: "قیمت", align: "end", cellClassName: "tabular-nums" },
+  { id: "amount", label: "مبلغ / کارمزد", align: "end", cellClassName: "tabular-nums" },
+  { id: "note", label: "یادداشت", cellClassName: "max-w-56 text-xs text-muted-foreground" },
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
 
 const kindLabels: Record<string, string> = {
   opening_position: "تراز افتتاحیه",
@@ -243,37 +255,32 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
             <CardDescription>هیچ ردیفی پاک یا ویرایش نمی‌شود؛ برای اصلاح، رویداد را برگردانید و درستش را ثبت کنید. با آیکون برچسب می‌توانید منبع سرمایه هر ردیف را تعیین یا تغییر دهید.</CardDescription>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>تاریخ</TableHead>
-                  <TableHead>رویداد</TableHead>
-                  <TableHead>نماد</TableHead>
-                  <TableHead className="text-end">تعداد</TableHead>
-                  <TableHead className="text-end">قیمت</TableHead>
-                  <TableHead className="text-end">مبلغ / کارمزد</TableHead>
-                  <TableHead>یادداشت</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {entries.toReversed().map((entry) => {
-                  const isReversed = reversed.has(entry.id);
-                  const symbol = entry.insCode ? (symbols.get(entry.insCode) ?? entry.insCode) : "";
-                  const entryAllocs = capitalSnap.allocationsByEntry[entry.id] ?? [];
-                  const isPosEntry =
-                    entry.kind === "opening_position" ||
-                    entry.kind === "buy" ||
-                    entry.kind === "sell" ||
-                    entry.kind === "bonus_issue" ||
-                    ((entry.kind === "transfer_out" || entry.kind === "transfer_in") && Boolean(entry.insCode));
-                  const allocTotal = isPosEntry
-                    ? (entry.quantity ? formatQuantityPlain(entry.quantity, entry.insCode) : "")
-                    : (entry.amountRial?.toString() ?? "");
-                  return (
-                    <TableRow key={entry.id} className={isReversed ? "text-muted-foreground line-through" : undefined}>
-                      <TableCell className="tabular-nums">{formatJalali(entry.occurredOn)}</TableCell>
-                      <TableCell>
+            <DataTable
+              storageKey="account-ledger"
+              caption="دفتر کل"
+              columns={ledgerColumns}
+              rows={entries.toReversed().map((entry) => {
+                const isReversed = reversed.has(entry.id);
+                const symbol = entry.insCode ? (symbols.get(entry.insCode) ?? entry.insCode) : "";
+                const entryAllocs = capitalSnap.allocationsByEntry[entry.id] ?? [];
+                const isPosEntry =
+                  entry.kind === "opening_position" ||
+                  entry.kind === "buy" ||
+                  entry.kind === "sell" ||
+                  entry.kind === "bonus_issue" ||
+                  ((entry.kind === "transfer_out" || entry.kind === "transfer_in") && Boolean(entry.insCode));
+                const allocTotal = isPosEntry
+                  ? entry.quantity
+                    ? formatQuantityPlain(entry.quantity, entry.insCode)
+                    : ""
+                  : (entry.amountRial?.toString() ?? "");
+                return {
+                  id: entry.id,
+                  className: isReversed ? "text-muted-foreground line-through" : undefined,
+                  cells: {
+                    date: formatJalali(entry.occurredOn),
+                    event: (
+                      <>
                         {kindLabels[entry.kind]}
                         {entryAllocs.map((alloc) => (
                           <Badge key={alloc.sourceId} variant="secondary" className="ms-1">
@@ -290,45 +297,56 @@ export default async function AccountPage({ params }: { params: Promise<{ id: st
                             {tag}
                           </Badge>
                         ))}
-                      </TableCell>
-                      <TableCell>{symbol}</TableCell>
-                      <TableCell className="text-end tabular-nums">{entry.quantity ? formatQuantityFa(entry.quantity, entry.insCode) : ""}</TableCell>
-                      <TableCell className="text-end tabular-nums">{entry.priceRial ? formatRial(entry.priceRial) : ""}</TableCell>
-                      <TableCell className="text-end tabular-nums">
+                      </>
+                    ),
+                    symbol,
+                    quantity: entry.quantity ? formatQuantityFa(entry.quantity, entry.insCode) : "",
+                    price: entry.priceRial ? formatRial(entry.priceRial) : "",
+                    amount: (
+                      <>
                         {entry.amountRial !== null && formatToman(entry.amountRial)}
                         {entry.feeRial + entry.taxRial > 0n && (
                           <span className="text-xs text-muted-foreground">کارمزد و مالیات {formatToman(entry.feeRial + entry.taxRial)}</span>
                         )}
-                      </TableCell>
-                      <TableCell className="max-w-56 text-xs text-muted-foreground">{entry.note ?? ""}</TableCell>
-                      <TableCell className="text-end">
-                        <div className="flex items-center justify-end gap-1">
-                          {canWrite && entry.kind !== "reversal" && !isReversed && allocTotal && (
-                            <AllocateEntryButton
-                              entryId={entry.id}
-                              accountId={id}
-                              mode={isPosEntry ? "quantity" : "amount"}
-                              insCode={entry.insCode}
-                              totalValue={allocTotal}
-                              description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`}
-                              sources={sourceOptions}
-                              initialSlices={entryAllocs.map((a) => ({
-                                sourceId: a.sourceId,
-                                quantity: a.quantity !== null ? formatQuantityPlain(a.quantity, entry.insCode) : null,
-                                amountRial: a.amountRial?.toString() ?? null,
-                              }))}
-                            />
-                          )}
-                          {canWrite && entry.kind !== "reversal" && !isReversed && (
-                            <ReverseEntryButton entryId={entry.id} description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`} />
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                      </>
+                    ),
+                    note: entry.note ?? "",
+                    actions: (
+                      <div className="flex items-center justify-end gap-1">
+                        {canWrite && entry.kind !== "reversal" && !isReversed && allocTotal && (
+                          <AllocateEntryButton
+                            entryId={entry.id}
+                            accountId={id}
+                            mode={isPosEntry ? "quantity" : "amount"}
+                            insCode={entry.insCode}
+                            totalValue={allocTotal}
+                            description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`}
+                            sources={sourceOptions}
+                            initialSlices={entryAllocs.map((a) => ({
+                              sourceId: a.sourceId,
+                              quantity: a.quantity !== null ? formatQuantityPlain(a.quantity, entry.insCode) : null,
+                              amountRial: a.amountRial?.toString() ?? null,
+                            }))}
+                          />
+                        )}
+                        {canWrite && entry.kind !== "reversal" && !isReversed && (
+                          <ReverseEntryButton entryId={entry.id} description={`${kindLabels[entry.kind]} ${symbol} در ${formatJalali(entry.occurredOn)}`} />
+                        )}
+                      </div>
+                    ),
+                  },
+                  sortValues: {
+                    date: entry.occurredOn,
+                    event: kindLabels[entry.kind] ?? entry.kind,
+                    symbol,
+                    quantity: entry.quantity ? Number(formatQuantityPlain(entry.quantity, entry.insCode)) : null,
+                    price: bigintSortValue(entry.priceRial),
+                    amount: bigintSortValue(entry.amountRial),
+                    note: entry.note ?? "",
+                  },
+                };
+              })}
+            />
           </CardContent>
         </Card>
       )}

@@ -1,7 +1,7 @@
 import { convertToModelMessages, type UIMessage } from "ai";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
-import { channelItem } from "@/db/schema";
+import { channelItem, codalAlert } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { createAssistant } from "@/lib/agent/agent";
 import { roleCan } from "@/lib/auth/permissions";
@@ -35,6 +35,8 @@ import { optionalContext } from "@/lib/chat/optional-context";
 import { generateConversationTitle } from "@/lib/chat/title";
 import { loadWorkspaceMcpTools } from "@/lib/connectors/service";
 import { formatToman } from "@/lib/format";
+import { codalReplyUrl, loadCodalReport } from "@/lib/market/codal-report";
+import { toLatinDigits } from "@/lib/dates";
 import type { MarketSources } from "@/lib/market/sources";
 import { decideMemory, loadActiveMemoryPrompt } from "@/lib/memory/service";
 import { portfolioOverview } from "@/lib/portfolio/overview";
@@ -1174,9 +1176,29 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
         }
       });
     }
-    const transcript = [...history, userMessage];
     await saveMessages(memberCtx, conversationId, [userMessage], "bale");
 
+    // Keep report tables out of saved messages and subsequent turns.
+    let turn = userMessage;
+    let reportUrl = codalReplyUrl(replyText);
+    let symbol = replyText.match(/گزارش جدید کدال — ([^\n]+)/)?.[1]?.trim() ?? "";
+    const tracking = toLatinDigits(replyText).match(/کد پیگیری: (\d+)/)?.[1];
+    if (!reportUrl && symbol && tracking) {
+      const [alert] = await deps.db.select().from(codalAlert).where(and(
+        eq(codalAlert.organizationId, link.organizationId), eq(codalAlert.tracingNo, tracking),
+      )).limit(1);
+      reportUrl = codalReplyUrl(alert?.url ?? "");
+      symbol = alert?.symbol ?? symbol;
+    }
+    const reportRows: BaleInlineButton[][] = [];
+    if (reportUrl) {
+      await live.updateStatus("📊 در حال خواندن جدول‌ها، صفحات فرعی و پیوست‌های کدال...");
+      const result = await loadCodalReport(reportUrl, symbol);
+      await live.updateStatus("📊 " + result.pages.length + " صفحه فرعی و " + result.documents.length + " فایل PDF خوانده شد. در حال تحلیل...");
+      reportRows.push(...result.buttons);
+      turn = { ...userMessage, parts: [...parts, { type: "text", text: result.context }] };
+    }
+    const transcript = [...history, turn];
     const run = deps.runAssistant ?? ((input) => runLiveBaleAssistant(deps, input));
     const reply = await run({
       ctx,
@@ -1202,7 +1224,9 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
         ? `\n\n${reply.proposals.map((p) => `🔗 بازبینی در وب: ${base}${p.link}`).join("\n")}`
         : "";
     const formatted = formatMarkdownForBale(baleCitations(reply.text, reply.channelSources ?? [], base), base);
-    await live.finish(`${formatted}${proposalLinks}`, buildActionKeyboard(reply, deps.appBaseUrl));
+    const keyboard = buildActionKeyboard(reply, deps.appBaseUrl);
+    keyboard.inline_keyboard.unshift(...reportRows);
+    await live.finish(`${formatted}${proposalLinks}`, keyboard);
   } catch (error) {
     console.error("[bale] assistant turn failed:", (error as Error).message);
     await live.fail("⚠️ دستیار نتوانست پاسخ بدهد. لطفاً دوباره امتحان کنید.");

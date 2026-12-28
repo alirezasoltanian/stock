@@ -1,8 +1,10 @@
+import { eq } from "drizzle-orm";
+import { supportRun } from "@/db/schema";
 import { afterAll, beforeAll, it, expect, vi } from "vitest";
 import { createTestDb } from "@/test/db";
 import { baleLink, instrument, member, organization, supportEvent, supportWatch, user } from "@/db/schema";
 import { readWatches, scanWatches, dispatchWatches } from "./watch-service";
-import { step, watchRule } from "./support";
+import { step, watchRule, type Session } from "./support";
 
 const rule = watchRule.parse({
   version: 1,
@@ -68,8 +70,99 @@ it("shares data, catches up once, isolates alerts and retries failures", async (
   await scanWatches(db, async () => [...rows, { date: "2026-11-11", price: 24000, yesterday: 100, volume: 10 }], now);
   expect((await readWatches(ctx))[0].issue).toContain("ناپیوستگی");
   expect(await db.select().from(supportEvent)).toHaveLength(6);
-  await scanWatches(db, async () => [...rows, { date: "2026-11-11", price: 24000, yesterday: 34100, volume: 10 }], now, false);
+  await scanWatches(
+    db,
+    async () => [...rows, { date: "2026-11-11", price: 24000, yesterday: 34100, volume: 10 }],
+    now,
+    false,
+  );
   expect((await readWatches(ctx))[0].events[0].due).toBeNull();
   await dispatchWatches(db, { sendMessage }, now);
   expect(sendMessage).toHaveBeenCalledTimes(4);
 });
+
+it("reconciles corrected closes, suspends pending alerts and fences ambiguous delivery", async () => {
+  const { db } = test;
+  await db.delete(supportWatch);
+  await db.insert(supportWatch).values({ organizationId: "o", memberId: "a", insCode: "1", rule, start: "2026-11-07" });
+  const prices = [48950, 40800, 42000];
+  const load = async () =>
+    prices.map((price, i, a) => ({
+      price,
+      date: "2026-11-0" + (6 + i),
+      yesterday: a[i - 1] ?? price,
+      volume: 100,
+    }));
+  const sendMessage = vi.fn<() => Promise<{ message_id: number }>>(async () => ({ message_id: 123 }));
+  await scanWatches(db, load, now);
+  await scanWatches(
+    db,
+    async () => [...(await load()), { price: 40000, date: "2026-11-09", volume: 100, yesterday: 1 }],
+    now,
+  );
+  await dispatchWatches(db, { sendMessage }, now);
+  expect(sendMessage).not.toHaveBeenCalled();
+  await scanWatches(db, load, now);
+  await dispatchWatches(db, { sendMessage }, now);
+  expect(sendMessage).toHaveBeenCalledOnce();
+  const corrected = async () => {
+    const rows = await load();
+    rows[1].price = rows[2].yesterday = 44500;
+    return rows;
+  };
+  await scanWatches(db, corrected, now);
+  await scanWatches(db, corrected, now);
+  const events = () => db.select().from(supportEvent).orderBy(supportEvent.revision);
+  const [first, second] = await events();
+  expect(first).toMatchObject({ receipt: "123", status: "superseded" });
+  expect(second).toMatchObject({ revision: 2, replaces: first.id, payload: null, status: "queued" });
+  expect(second.message).toContain("اصلاحیه");
+  sendMessage.mockRejectedValueOnce(new Error("timeout"));
+  await dispatchWatches(db, { sendMessage }, now);
+  await dispatchWatches(db, { sendMessage }, new Date(+now + 600000));
+  expect((await events())[1].status).toBe("unknown");
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+  await scanWatches(db, load, now);
+  await db
+    .update(supportEvent)
+    .set({ status: "sending", attemptId: crypto.randomUUID() })
+    .where(eq(supportEvent.revision, 3));
+  await dispatchWatches(db, { sendMessage }, now);
+  expect((await events())[2].status).toBe("unknown");
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+  await scanWatches(db, corrected, now);
+  sendMessage.mockRejectedValue(new Error("offline"));
+  for (let i = 0; i < 6; i++) await dispatchWatches(db, { sendMessage }, new Date(+now + i * 3600000));
+  expect((await events())[3]).toMatchObject({ status: "failed", attempts: 5, due: null });
+}, 60000);
+
+it("recovers a missed slot once, retries only failed symbols and cancels unsent alerts", async () => {
+  const { db } = test;
+  await db.delete(supportWatch);
+  await db.insert(instrument).values({ insCode: "2", name: "نمونه دوم", symbol: "ب", market: "tse", kind: "stock" });
+  for (const insCode of ["1", "2"])
+    await db.insert(supportWatch).values({ organizationId: "o", memberId: "a", insCode, rule, start: "2026-11-07" });
+  let price = 40800;
+  const load = vi.fn<(code: string) => Promise<Session[]>>(async (code: string) => {
+    if (code === "2" && price === 40800) throw new Error("offline");
+    return [
+      { price: 48950, date: "2026-11-06", volume: 100, yesterday: 48950 },
+      { price, date: "2026-11-08", volume: 100, yesterday: 48950 },
+    ];
+  });
+  const tick = (ms: number) => scanWatches(db, load, new Date(+now + ms), true, true);
+  await tick(0);
+  await tick(60000);
+  expect(load).toHaveBeenCalledTimes(2);
+  price = 44000;
+  await tick(120000);
+  expect(load.mock.calls.at(-1)).toEqual(["2"]);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect((await db.select().from(supportRun)).every((r) => r.completed)).toBe(true);
+  await tick(3 * 3600000);
+  expect(load).toHaveBeenCalledTimes(5);
+  expect((await db.select().from(supportEvent).orderBy(supportEvent.revision)).map((e) => e.status)).toEqual([
+    "superseded",
+    "cancelled",
+  ]);
+}, 60000);

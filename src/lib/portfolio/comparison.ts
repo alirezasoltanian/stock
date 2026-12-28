@@ -14,13 +14,12 @@ function rebase(value: number | null, base: number | null) {
 
 export function comparisonSeries(series: Observation[]) {
   const includeIndex = series.some((day) => day.hasIndex);
-  const includeUsdt = series.some((day) => day.hasUsdt);
-  const start = series.findIndex((day) =>
-    (!includeIndex || day.hasIndex) && (!includeUsdt || day.hasUsdt) && day.portfolioReturn > -1
-  );
+  // The secondary FX series must never shorten the TEDPIX comparison.
+  const start = series.findIndex((day) => (!includeIndex || day.hasIndex) && day.portfolioReturn > -1);
   if (start < 0) return [];
   const base = series[start];
-  return series.slice(start).map((day) => ({
+  const end = includeIndex ? series.findLastIndex(day => day.hasIndex) : series.length - 1;
+  return series.slice(start, end + 1).map((day) => ({
     date: day.date,
     time: Date.parse(day.date),
     portfolio: rebase(day.portfolioReturn, base.portfolioReturn),

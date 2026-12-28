@@ -5,7 +5,7 @@ import type { Db } from "@/db/types";
 import { isoToJalali, tehranDate, toLatinDigits } from "@/lib/dates";
 import { ACTION_LABELS } from "@/lib/journal/metrics";
 import { replay } from "@/lib/ledger/engine";
-import { fetchCodalLetters, type CodalLetter } from "@/lib/market/codal";
+import { fetchCodalLetters, reportButtons, type CodalLetter } from "@/lib/market/codal";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 import { listAccounts, loadEvents } from "@/lib/portfolio/service";
 
@@ -151,13 +151,13 @@ export async function checkCodalAlerts(
           `📢 گزارش جدید کدال — ${symbol}`,
           letter.title,
           letter.publishDateTime ? `زمان انتشار: ${letter.publishDateTime}` : "",
-          `🔗 ${letter.url}`,
+          `کد پیگیری: ${letter.tracingNo}`,
         ]
           .filter(Boolean)
           .join("\n");
 
         for (const target of targets) {
-          await bale.sendMessage({ chatId: target.baleChatId, text });
+          await bale.sendMessage({ chatId: target.baleChatId, text, replyMarkup: { inline_keyboard: [reportButtons(letter)] } });
         }
         alerted++;
       }

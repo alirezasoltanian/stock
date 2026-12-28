@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
+import type { Db } from "@/db/types";
 import { ForbiddenError, workspaceCtx } from "@/lib/auth/workspace-ctx";
+import { settleSourceCashWithUnallocated } from "@/lib/capital/service";
 import { CapitalAllocationError } from "@/lib/capital/allocations";
 import { tehranDate } from "@/lib/dates";
 import { sendJob } from "@/lib/jobs/send";
@@ -139,6 +141,12 @@ const tradeSchema = z
     feeRial: z.string().optional().transform((value) => (value?.trim() ? value : undefined)).pipe(integer().optional()),
     strategyTags: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
     allocations: z.array(z.object({ capitalSourceId: uuid, quantity: z.string() })).default([]),
+    cashAdjustment: z
+      .object({
+        sourceId: uuid,
+        kind: z.enum(["sweep_dust_to_unallocated", "top_up_from_unallocated"]),
+      })
+      .optional(),
     note: z.string().trim().max(1000).optional(),
   })
   .transform((data, ctx) => {
@@ -162,7 +170,18 @@ export async function recordTradeAction(input: z.input<typeof tradeSchema>) {
     const { ctx } = await workspaceCtx({ portfolio: ["write"] });
     const data = tradeSchema.parse(input);
     await ensureInstrument(ctx.db, liveSources, data.insCode);
-    await recordTrade(ctx, data);
+    await ctx.db.transaction(async (tx) => {
+      const txCtx = { ...ctx, db: tx as unknown as Db };
+      await recordTrade(txCtx, data);
+      if (data.side === "buy" && data.cashAdjustment) {
+        await settleSourceCashWithUnallocated(txCtx, {
+          accountId: data.accountId,
+          sourceId: data.cashAdjustment.sourceId,
+          kind: data.cashAdjustment.kind,
+          date: data.date,
+        });
+      }
+    });
   });
 }
 

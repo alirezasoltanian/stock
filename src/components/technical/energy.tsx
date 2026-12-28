@@ -1,5 +1,7 @@
 "use client";
-import { useActionState, useState, useTransition } from "react";
+import { parseLevels } from "@/lib/technical/levels";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useCallback, useActionState, useState, useTransition } from "react";
 import { PriceChart } from "./price-chart";
 import { previewAdjusted, registerWatch } from "@/app/(app)/technical/actions";
 import { Button } from "@/components/ui/button";
@@ -68,7 +70,6 @@ function AdjustedForm() {
   const [data, setData] = useState<Awaited<ReturnType<typeof previewAdjusted>> | { error: string; bars?: never }>();
   const [loading, start] = useTransition();
   const [message, action, pending] = useActionState(registerWatch, "");
-  const [level, setLevel] = useState(rule.supports[0]);
   return (
     <div className="space-y-3">
       <p>
@@ -97,7 +98,6 @@ function AdjustedForm() {
               try {
                 const response = await previewAdjusted(symbol);
                 setData(response);
-                if (response.price) setLevel(response.symbol === "انرژی" ? rule.supports[0] : response.price);
               } catch {
                 setData({ error: "دریافت ناموفق بود" });
               }
@@ -119,21 +119,7 @@ function AdjustedForm() {
           <strong>
             {data.symbol} · آخرین جلسهٔ ثبت‌شده {data.day} · {fa(data.price)} ریال
           </strong>
-          <PriceChart engine="KLineChart" bars={data.bars} price={level} onPick={setLevel} symbol={data.symbol} />
-          <p>
-            خط بنفش برای مقایسه است. سطح‌های نهایی را در کادر پایین با فاصله وارد کنید. سطوح تصویر انرژی مربوط به زمان
-            تصویرند؛ پیش از تأیید با مقیاس این نمودار تطبیق دهید.
-          </p>
-          <label htmlFor="adj-levels">
-            حمایت‌های تعدیل‌شده (ریال)
-            <Input
-              required
-              id="adj-levels"
-              dir="ltr"
-              name="levels"
-              defaultValue={data.symbol === "انرژی" ? rule.supports.join(" ") : ""}
-            />
-          </label>
+          <LevelsEditor data={data} />
           <label htmlFor="adj-distance">
             فاصله از بالا (درصد)
             <Input id="adj-distance" required name="percent" defaultValue="3" />
@@ -152,6 +138,96 @@ function AdjustedForm() {
     </div>
   );
 }
+type Preview = Extract<Awaited<ReturnType<typeof previewAdjusted>>, { bars: unknown }>;
+function LevelsEditor({ data }: { data?: Preview }) {
+  const [rows, setRows] = useState(() => (data?.symbol === "انرژی" ? rule.supports.map(String) : [""]));
+  const [active, select] = useState(0);
+  const change = useCallback(
+    (index: number, value: string) => setRows((old) => old.map((v, i) => (i === index ? value : v))),
+    [],
+  );
+  const pick = useCallback((price: number) => change(active, String(price)), [active, change]);
+  const parsed = parseLevels(rows);
+  const selected = parseLevels([rows[active]]);
+  return (
+    <div className="space-y-2">
+      {data && (
+        <>
+          <PriceChart
+            engine="KLineChart"
+            bars={data.bars}
+            price={selected?.[0] ?? data.price}
+            onPick={pick}
+            symbol={data.symbol}
+          />
+          <p>
+            با انتخاب نقطه روی نمودار، قیمت ردیف {fa(active + 1)} تغییر می‌کند. خط بنفش قیمت این ردیف یا در صورت خالی
+            بودن، آخرین پایانی است.
+          </p>
+        </>
+      )}
+      {rows.map((row, i) => (
+        <div key={i} className="flex items-end gap-2">
+          <label htmlFor={i ? "level-" + i : "watch-levels"}>
+            حمایت {fa(i + 1)} (ریال)
+            <Input
+              name="levels"
+              required
+              id={i ? "level-" + i : "watch-levels"}
+              dir="ltr"
+              value={row}
+              onFocus={() => select(i)}
+              onChange={(e) => change(i, e.target.value)}
+              pattern="[0-9۰-۹٠-٩,٬]+"
+            />
+          </label>
+          {data && (
+            <Button
+              type="button"
+              aria-pressed={i === active}
+              variant={i === active ? "default" : "outline"}
+              onClick={() => select(i)}
+            >
+              روی نمودار
+            </Button>
+          )}
+          {rows.length > 1 && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setRows(rows.filter((_, j) => i !== j));
+                select(0);
+              }}
+            >
+              حذف ردیف {fa(i + 1)}
+            </Button>
+          )}
+        </div>
+      ))}
+      <Button
+        type="button"
+        variant="outline"
+        disabled={rows.length >= 10}
+        onClick={() => {
+          select(rows.length);
+          setRows([...rows, ""]);
+        }}
+      >
+        افزودن حمایت
+      </Button>
+      <p aria-live="polite">
+        {parsed ? "سطوح نهایی به ریال · " + parsed.map(fa).join(" / ") : "هر ردیف یک قیمت صحیح و یکتا، مثلاً ۳۹٬۹۲۲"}
+      </p>
+      {data && (
+        <label key={JSON.stringify(rows)} className="flex gap-2 items-center">
+          <Checkbox required name="confirmedDay" value={data.day} />
+          سطوح را با قیمت تعدیل‌شدهٔ جلسهٔ {data.day} تطبیق دادم. اعداد تصویر انرژی مربوط به زمان تصویرند.
+        </label>
+      )}
+    </div>
+  );
+}
 function RawForm() {
   const [message, action, pending] = useActionState(registerWatch, "");
   return (
@@ -161,17 +237,14 @@ function RawForm() {
         رویداد در صفحه ثبت و برای حساب متصل بله ارسال می‌شود. نزدیکی به حمایت سیگنال خرید نیست.
       </p>
       <p className="font-medium text-amber-700 dark:text-amber-400">
-        سطوح تصویر تعدیل‌شده را بدون تطبیق با نمودار خام ثبت نکنید. بین قیمت‌ها فاصله بگذارید.
+        سطوح تصویر تعدیل‌شده را بدون تطبیق با نمودار خام ثبت نکنید.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label htmlFor="watch-symbol">
           نماد
           <Input id="watch-symbol" name="symbol" required placeholder="نام دقیق نماد" />
         </label>
-        <label htmlFor="watch-levels">
-          حمایت‌ها به ریال خام
-          <Input dir="ltr" id="watch-levels" name="levels" required placeholder="4500 4200" />
-        </label>
+        <LevelsEditor />
         <label htmlFor="watch-percent">
           فاصله از بالای حمایت (درصد)
           <Input id="watch-percent" name="percent" required defaultValue="3" />

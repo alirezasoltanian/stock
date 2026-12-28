@@ -5,6 +5,14 @@ import { distributeBigInt } from "./math";
 
 export const UNALLOCATED_SOURCE = "__unallocated__";
 
+/**
+ * Leftover cash or rounding shortfall up to 900,000 Tomans (9,000,000 Rials) caused by
+ * discrete integer share quantities and brokerage fees. Below this threshold:
+ * 1. Parked dust in a named source does not trigger ambiguity prompts on future buys.
+ * 2. One-click settlement (sweep leftover to unallocated / top-up deficit from unallocated) is offered.
+ */
+export const CAPITAL_CASH_DUST_THRESHOLD_RIAL = 9_000_000n;
+
 export type CapitalLedgerEntry = {
   id: string;
   accountId: string;

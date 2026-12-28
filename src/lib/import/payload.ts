@@ -32,13 +32,15 @@ export const importEntitlement = z.object({
 
 export const openingImportPayload = z.object({
   accountId: z.uuid(),
-  source: z.enum(["mofid_excel", "screenshot"]),
+  source: z.enum(["mofid_excel", "agah_excel", "screenshot", "agent"]),
   date: isoDate,
   /** Not in the Mofid export; typed by the member or read from a screenshot. */
   cashRial: big.nullable(),
   positions: z.array(importPosition),
   entitlements: z.array(importEntitlement),
   expectedTotalValueRial: big.nullable().default(null),
+  /** True when appending pre-existing holdings/cash onto an account that already has opening entries. */
+  incremental: z.boolean().default(false),
   warnings: z.array(z.string()).default([]),
 });
 

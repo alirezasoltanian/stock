@@ -7,7 +7,8 @@ import { PickRowControls, PostPicksPromoteForm } from "@/components/channels/cha
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { ITEM_KIND_LABELS } from "@/lib/channels/engine";
@@ -42,6 +43,23 @@ function CheckpointCell({ cp }: { cp: PickCheckpoint | null }) {
     </span>
   );
 }
+
+const basePickColumns: DataTableColumn[] = [
+  { id: "symbol", label: "نماد" },
+  { id: "stance", label: "جهت" },
+  { id: "basePrice", label: "قیمت مبنا", align: "end", cellClassName: "tabular-nums" },
+  { id: "horizon5d", label: "۵ روزه", align: "end", cellClassName: "tabular-nums" },
+  { id: "horizon20d", label: "۲۰ روزه", align: "end", cellClassName: "tabular-nums" },
+  { id: "horizon60d", label: "۶۰ روزه", align: "end", cellClassName: "tabular-nums" },
+  { id: "netReturnPercent", label: "بازده معیار", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "alphaPercent", label: "آلفا (TEDPIX)", align: "end", cellClassName: "tabular-nums", cellDir: "ltr" },
+  { id: "verdict", label: "وضعیت" },
+];
+
+const editablePickColumns: DataTableColumn[] = [
+  ...basePickColumns,
+  { id: "actions", label: "اقدام", sortable: false, hideable: false, align: "end" },
+];
 
 export default async function ChannelPostPage({ params }: { params: Promise<{ id: string }> }) {
   const { ctx, workspace } = await workspaceCtx({ portfolio: ["read"] });
@@ -174,80 +192,69 @@ export default async function ChannelPostPage({ params }: { params: Promise<{ id
           )}
 
           {picks.length > 0 ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>نماد</TableHead>
-                  <TableHead>جهت</TableHead>
-                  <TableHead className="text-end">قیمت مبنا</TableHead>
-                  <TableHead className="text-end">۵ روزه</TableHead>
-                  <TableHead className="text-end">۲۰ روزه</TableHead>
-                  <TableHead className="text-end">۶۰ روزه</TableHead>
-                  <TableHead className="text-end">بازده معیار</TableHead>
-                  <TableHead className="text-end">آلفا (TEDPIX)</TableHead>
-                  <TableHead>وضعیت</TableHead>
-                  {editable && <TableHead className="text-end">اقدام</TableHead>}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {picks.map((pick) => {
-                  const ev = pick.evaluation;
-                  const basePrice = ev.baselinePriceRial ?? pick.baselinePriceRial;
-                  return (
-                    <TableRow key={pick.id} className={!pick.active ? "opacity-55" : undefined}>
-                      <TableCell>
+            <DataTable
+              storageKey="channel-post-picks"
+              caption="نمادهای معرفی‌شده در پست"
+              columns={editable ? editablePickColumns : basePickColumns}
+              rows={picks.map((pick) => {
+                const ev = pick.evaluation;
+                const basePrice = ev.baselinePriceRial ?? pick.baselinePriceRial;
+                return {
+                  id: pick.id,
+                  className: !pick.active ? "opacity-55" : undefined,
+                  cells: {
+                    symbol: (
+                      <>
                         <div className="font-medium">{pick.symbol}</div>
                         {pick.note && <div className="text-[11px] text-muted-foreground">{pick.note}</div>}
                         {!pick.active && <div className="text-[11px] text-muted-foreground">خارج از امتیازدهی</div>}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={pick.stance === "bullish" ? "secondary" : "destructive"}>
-                          {PICK_STANCE_LABELS[pick.stance]}
+                      </>
+                    ),
+                    stance: (
+                      <Badge variant={pick.stance === "bullish" ? "secondary" : "destructive"}>
+                        {PICK_STANCE_LABELS[pick.stance]}
+                      </Badge>
+                    ),
+                    basePrice: basePrice ? formatRial(basePrice) : "—",
+                    horizon5d: <CheckpointCell cp={ev.horizon5d} />,
+                    horizon20d: <CheckpointCell cp={ev.horizon20d} />,
+                    horizon60d: <CheckpointCell cp={ev.horizon60d} />,
+                    netReturnPercent: formatSignedPercent(ev.netReturnPercent),
+                    alphaPercent:
+                      ev.alphaPercent === null ? (
+                        "—"
+                      ) : (
+                        <Badge variant={ev.alphaPercent > 0 ? "secondary" : "outline"}>
+                          {formatSignedPercent(ev.alphaPercent)}
                         </Badge>
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums">{basePrice ? formatRial(basePrice) : "—"}</TableCell>
-                      <TableCell className="text-end tabular-nums">
-                        <CheckpointCell cp={ev.horizon5d} />
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums">
-                        <CheckpointCell cp={ev.horizon20d} />
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums">
-                        <CheckpointCell cp={ev.horizon60d} />
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums" dir="ltr">
-                        {formatSignedPercent(ev.netReturnPercent)}
-                      </TableCell>
-                      <TableCell className="text-end tabular-nums" dir="ltr">
-                        {ev.alphaPercent === null ? (
-                          "—"
-                        ) : (
-                          <Badge variant={ev.alphaPercent > 0 ? "secondary" : "outline"}>
-                            {formatSignedPercent(ev.alphaPercent)}
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={verdictVariant(ev.verdict)}>{PICK_VERDICT_LABELS[ev.verdict]}</Badge>
-                      </TableCell>
-                      {editable && (
-                        <TableCell className="text-end">
-                          <PickRowControls
-                            pickId={pick.id}
-                            itemId={item.id}
-                            symbol={pick.symbol}
-                            stance={pick.stance}
-                            active={pick.active}
-                            baselinePriceRial={basePrice ? basePrice.toString() : null}
-                            branches={branches}
-                          />
-                        </TableCell>
-                      )}
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+                      ),
+                    verdict: <Badge variant={verdictVariant(ev.verdict)}>{PICK_VERDICT_LABELS[ev.verdict]}</Badge>,
+                    actions: editable ? (
+                      <PickRowControls
+                        pickId={pick.id}
+                        itemId={item.id}
+                        symbol={pick.symbol}
+                        stance={pick.stance}
+                        active={pick.active}
+                        baselinePriceRial={basePrice ? basePrice.toString() : null}
+                        branches={branches}
+                      />
+                    ) : null,
+                  },
+                  sortValues: {
+                    symbol: pick.symbol,
+                    stance: PICK_STANCE_LABELS[pick.stance],
+                    basePrice: bigintSortValue(basePrice),
+                    horizon5d: ev.horizon5d?.netReturnPercent ?? null,
+                    horizon20d: ev.horizon20d?.netReturnPercent ?? null,
+                    horizon60d: ev.horizon60d?.netReturnPercent ?? null,
+                    netReturnPercent: ev.netReturnPercent,
+                    alphaPercent: ev.alphaPercent,
+                    verdict: PICK_VERDICT_LABELS[ev.verdict],
+                  },
+                };
+              })}
+            />
           ) : (
             <p className="text-sm text-muted-foreground">
               هنوز نماد قابل پیگیری روی این پست ثبت نشده است. از بخش زیر می‌توانید نمادهای ذکرشده را به واچ‌لیست تبدیل کنید.

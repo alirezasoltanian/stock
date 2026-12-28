@@ -41,7 +41,7 @@ export function ImportCard({ accountId }: { accountId: string }) {
   return (
     <div className="grid gap-4">
       <Field>
-        <FieldLabel htmlFor="import-file">خروجی اکسل پرتفوی مفید یا اسکرین‌شات صفحه‌ی پرتفوی</FieldLabel>
+        <FieldLabel htmlFor="import-file">خروجی اکسل پرتفوی (مفید یا آگاه) یا اسکرین‌شات صفحه‌ی پرتفوی</FieldLabel>
         <Input
           ref={input}
           id="import-file"
@@ -50,8 +50,7 @@ export function ImportCard({ accountId }: { accountId: string }) {
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
         />
         <FieldDescription>
-          اکسل دقیق‌ترین راه است (در ایزی‌تریدر: پرتفوی ← بیشتر ← خروجی اکسل). اسکرین‌شات را هوش مصنوعی می‌خواند و قبل از ثبت همه‌چیز را
-          به شما نشان می‌دهد.
+          اکسل دقیق‌ترین راه است (ایزی‌تریدر مفید: پرتفوی ← بیشتر ← خروجی اکسل؛ آگاه: سبد سهام ← خروجی اکسل). اسکرین‌شات را هوش مصنوعی می‌خواند و قبل از ثبت همه‌چیز را به شما نشان می‌دهد.
         </FieldDescription>
       </Field>
       <Button className="justify-self-start" disabled={!file || pending} onClick={submit}>

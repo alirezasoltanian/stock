@@ -1,15 +1,20 @@
-import { and, desc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 
-import { entitlement, proposal } from "@/db/schema";
+import { capitalSource, entitlement, feeRate, instrument, proposal } from "@/db/schema";
 import type { Db } from "@/db/types";
+import { analyzeTradeBatchReadiness, type TradeBatchReadiness } from "@/lib/capital/advisor";
+import { loadCapitalEntriesForAccounts } from "@/lib/capital/allocations";
 import { inferCashMoveBatchAllocations, inferTradeBatchAllocations } from "@/lib/capital/infer";
 import {
   findCapitalSourceByName,
   getOrCreateCapitalSource,
   recordBrokerTransfer,
   recordSourceReallocation,
+  settleSourceCashWithUnallocated,
   type EntryAllocationInput,
+  type SourceCashSettlementKind,
 } from "@/lib/capital/service";
+import { computeFees, type FeeRateRow } from "@/lib/fees/calculate";
 import { formatNumberFa, formatToman } from "@/lib/format";
 import {
   cashMovePayload,
@@ -24,9 +29,10 @@ import {
   type TransferPayload,
 } from "@/lib/import/payload";
 import { resolveSymbol } from "@/lib/import/resolve";
+import { replay } from "@/lib/ledger/engine";
 import { ensureInstrument } from "@/lib/market/service";
 import type { MarketSources } from "@/lib/market/sources";
-import { recordCashMove, recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
+import { loadEvents, recordCashMove, recordOpeningBalance, recordTrade, type WorkspaceCtx } from "@/lib/portfolio/service";
 import {
   appendTimeToNote,
   detectAccountTradeDuplicates,
@@ -53,6 +59,8 @@ export type ImportRow = {
   valueRial?: bigint;
   pendingBonus?: bigint;
   pendingRights?: bigint;
+  excluded?: boolean;
+  warning?: string;
 };
 
 /**
@@ -92,6 +100,7 @@ export async function createOpeningImportProposal(
     cashRial: bigint | null;
     rows: ImportRow[];
     expectedTotalValueRial?: bigint | null;
+    incremental?: boolean;
     warnings?: string[];
     fileKey?: string | null;
     now?: Date;
@@ -100,16 +109,57 @@ export async function createOpeningImportProposal(
   const now = input.now ?? new Date();
   const positions: OpeningImportPayload["positions"] = [];
   const entitlements: OpeningImportPayload["entitlements"] = [];
+  const extraWarnings: string[] = [];
+
+  // Check existing active positions in the account so importing a broker snapshot later never silently double-counts.
+  const existingEvents = await loadEvents(ctx, [input.accountId]);
+  const existingState = replay(existingEvents.map((e) => e.event));
+  const reversedIds = new Set(existingEvents.flatMap((e) => (e.event.kind === "reversal" ? [e.event.reversesEntryId] : [])));
+  const existingOpeningInsCodes = new Set(
+    existingEvents
+      .filter((e) => e.event.kind === "opening_position" && !reversedIds.has(e.event.id))
+      .map((e) => (e.event.kind === "opening_position" ? e.event.insCode : "")),
+  );
+  let overlapCount = 0;
 
   for (const row of input.rows) {
     const match = await resolveSymbol(sources, row.symbol, row.description);
     const insCode = match.status === "unresolved" ? null : match.insCode;
     if (row.quantity > 0n) {
-      const checkWarning = insCode && row.valueRial ? await valueCheck(sources, insCode, row.quantity, row.valueRial) : null;
+      const valueWarning = insCode && row.valueRial ? await valueCheck(sources, insCode, row.quantity, row.valueRial) : null;
       // A single look-alike suggestion is confirmed when the broker's own value matches that instrument.
       const confirmedByValue =
-        match.status === "ambiguous" && match.candidates.length === 1 && Boolean(row.valueRial) && checkWarning === null;
-      const status = confirmedByValue ? "resolved" : checkWarning && match.status === "resolved" ? "ambiguous" : match.status;
+        match.status === "ambiguous" && match.candidates.length === 1 && Boolean(row.valueRial) && valueWarning === null;
+      const status = confirmedByValue ? "resolved" : valueWarning && match.status === "resolved" ? "ambiguous" : match.status;
+      let checkWarning: string | null = [row.warning ?? null, valueWarning].filter(Boolean).join(" ") || null;
+      let excluded = Boolean(row.excluded);
+
+      if (insCode) {
+        const alreadyHeld = existingState.positions.get(insCode);
+        const alreadyOpened = existingOpeningInsCodes.has(insCode);
+        if (alreadyOpened) {
+          overlapCount++;
+          if (input.incremental) excluded = true;
+          const msg = `موجودی اول‌دورهٔ ${row.symbol} قبلاً ثبت شده است؛ برای جلوگیری از تکرار بررسی کنید.`;
+          checkWarning = checkWarning ? `${checkWarning} ${msg}` : msg;
+        } else if (alreadyHeld && alreadyHeld.quantity > 0n) {
+          overlapCount++;
+          if (alreadyHeld.quantity === row.quantity) {
+            excluded = true;
+            const msg = `این نماد با همین تعداد (${formatQuantityFa(row.quantity, insCode)}) قبلاً در دفتر کل ثبت شده است و برای جلوگیری از تکرار کنار گذاشته شد.`;
+            checkWarning = checkWarning ? `${checkWarning} ${msg}` : msg;
+          } else {
+            const diff = row.quantity - alreadyHeld.quantity;
+            const diffHint =
+              diff > 0n
+                ? `اگر این تصویر کل پرتفوی فعلی است، فقط مابه‌التفاوت (${formatQuantityFa(diff, insCode)}) باید ثبت شود.`
+                : `تعداد موجود در دفتر کل بیشتر از این تصویر است؛ قبل از تأیید بررسی کنید.`;
+            const msg = `از ${row.symbol} قبلاً ${formatQuantityFa(alreadyHeld.quantity, insCode)} در دفتر کل ثبت شده است. ${diffHint}`;
+            checkWarning = checkWarning ? `${checkWarning} ${msg}` : msg;
+          }
+        }
+      }
+
       positions.push({
         symbol: row.symbol,
         description: row.description ?? "",
@@ -124,11 +174,17 @@ export async function createOpeningImportProposal(
         costRial: row.costRial,
         closeRial: row.closeRial ?? null,
         valueRial: row.valueRial ?? null,
-        excluded: false,
+        excluded,
       });
     }
     if (row.pendingBonus && row.pendingBonus > 0n) entitlements.push({ symbol: row.symbol, insCode, kind: "bonus_shares", quantity: row.pendingBonus });
     if (row.pendingRights && row.pendingRights > 0n) entitlements.push({ symbol: row.symbol, insCode, kind: "rights", quantity: row.pendingRights });
+  }
+
+  if (overlapCount > 0) {
+    extraWarnings.push(
+      `${formatNumberFa(overlapCount)} نماد در این فهرست با دارایی‌های فعلی دفتر کل هم‌پوشانی داشت؛ ردیف‌های هم‌تعداد به‌صورت خودکار کنار گذاشته شدند و ردیف‌های متفاوت هشدار گرفته‌اند.`,
+    );
   }
 
   const payload: OpeningImportPayload = {
@@ -139,15 +195,30 @@ export async function createOpeningImportProposal(
     positions,
     entitlements,
     expectedTotalValueRial: input.expectedTotalValueRial ?? null,
-    warnings: input.warnings ?? [],
+    incremental: input.incremental ?? false,
+    warnings: [...extraWarnings, ...(input.warnings ?? [])],
   };
-  const sourceLabel = input.source === "mofid_excel" ? "خروجی اکسل مفید" : "اسکرین‌شات";
+  const sourceLabel =
+    input.source === "mofid_excel"
+      ? "خروجی اکسل مفید"
+      : input.source === "agah_excel"
+        ? "خروجی اکسل آگاه"
+        : input.source === "agent"
+          ? "دستیار"
+          : "اسکرین‌شات";
+  const titlePrefix = input.incremental ? "افزودن موجودی اول‌دوره" : "تراز افتتاحیه";
+  const titleDetail =
+    positions.length > 0
+      ? `${formatNumberFa(positions.length)} نماد از ${sourceLabel}`
+      : input.cashRial && input.cashRial > 0n
+        ? `نقد ${formatToman(input.cashRial)} از ${sourceLabel}`
+        : `۰ نماد از ${sourceLabel}`;
   const [row] = await ctx.db
     .insert(proposal)
     .values({
       organizationId: ctx.organizationId,
       kind: "opening_import",
-      title: `تراز افتتاحیه: ${formatNumberFa(positions.length)} نماد از ${sourceLabel}`,
+      title: `${titlePrefix}: ${titleDetail}`,
       payload: serializePayload(payload),
       sourceFileKey: input.fileKey ?? null,
       createdBy: ctx.userId,
@@ -179,6 +250,82 @@ async function priceCheck(sources: MarketSources, insCode: string, priceRial: bi
   const ratio = Number(priceRial) / Number(closeRial);
   if (ratio >= 0.7 && ratio <= 1.35) return null;
   return `قیمت معامله (${formatNumberFa(priceRial)} ریال) با آخرین قیمت پایانی (${formatNumberFa(closeRial)} ریال) اختلاف زیادی دارد؛ ریال/تومان یا عدد را چک کنید.`;
+}
+
+/** Runs deterministic readiness checks (missing holdings on sells, cash deficits, source splits) for a trade batch. */
+export async function inspectTradeBatchReadiness(
+  ctx: WorkspaceCtx,
+  accountId: string,
+  trades: {
+    symbol: string;
+    insCode: string | null;
+    side: "buy" | "sell";
+    date: string;
+    quantity: bigint;
+    priceRial: bigint;
+    feeRial?: bigint | null;
+    taxRial?: bigint | null;
+    allocations?: { capitalSourceId: string | null; sourceName: string; quantity: bigint | null }[];
+    excluded?: boolean;
+  }[],
+): Promise<TradeBatchReadiness> {
+  const insCodesMissingFees = [
+    ...new Set(
+      trades
+        .filter((t) => !t.excluded && t.insCode && (t.feeRial == null || (t.side === "sell" && t.taxRial == null)))
+        .map((t) => t.insCode!),
+    ),
+  ];
+
+  const [loaded, sourceRows, instRows, feeRateRows] = await Promise.all([
+    loadCapitalEntriesForAccounts(ctx.db, ctx.organizationId, [accountId]),
+    ctx.db
+      .select({ id: capitalSource.id, name: capitalSource.name })
+      .from(capitalSource)
+      .where(eq(capitalSource.organizationId, ctx.organizationId)),
+    insCodesMissingFees.length > 0
+      ? ctx.db
+          .select({ insCode: instrument.insCode, market: instrument.market, kind: instrument.kind })
+          .from(instrument)
+          .where(inArray(instrument.insCode, insCodesMissingFees))
+      : Promise.resolve([]),
+    insCodesMissingFees.length > 0 ? ctx.db.select().from(feeRate) : Promise.resolve([]),
+  ]);
+
+  const instByCode = new Map(instRows.map((row) => [row.insCode, row]));
+  const rates: FeeRateRow[] = feeRateRows.map((row) => ({ ...row, rate: String(row.rate) }));
+
+  const enrichedTrades = trades.map((trade) => {
+    if (trade.excluded || !trade.insCode) return trade;
+    if (trade.feeRial != null && (trade.side === "buy" || trade.taxRial != null)) return trade;
+    const inst = instByCode.get(trade.insCode);
+    if (!inst) return trade;
+    const computed = computeFees(
+      {
+        market: inst.market,
+        kind: inst.kind,
+        side: trade.side,
+        valueRial: tradeValueRial(trade.quantity, trade.priceRial, trade.insCode),
+        on: trade.date,
+      },
+      rates,
+    );
+    return {
+      ...trade,
+      feeRial: trade.feeRial ?? computed.feeRial,
+      taxRial: trade.taxRial ?? (trade.side === "sell" ? computed.taxRial : 0n),
+    };
+  });
+
+  const sourceNameById = new Map(sourceRows.map((row) => [row.id, row.name]));
+  return analyzeTradeBatchReadiness({
+    entries: loaded.entries,
+    allocations: loaded.allocations,
+    reallocations: loaded.reallocations,
+    accountId,
+    sourceNameById,
+    trades: enrichedTrades,
+  });
 }
 
 /** Matches each trade to an instrument and stores the batch as a pending proposal. */
@@ -255,8 +402,10 @@ export async function createTradeImportProposal(
       { now },
     ),
   ]);
+  const readiness = await inspectTradeBatchReadiness(ctx, input.accountId, inferred.trades);
   const warnings = [
     ...(duplicateCheck.summaryWarning ? [duplicateCheck.summaryWarning] : []),
+    ...readiness.warnings,
     ...(input.warnings ?? []),
     ...inferred.warnings,
   ];
@@ -857,11 +1006,22 @@ async function resolveAllocationItems(txCtx: WorkspaceCtx, items: ProposalAlloca
   return resolved;
 }
 
+export type ApproveProposalOptions = {
+  /** Optional one-click dust/shortfall settlements selected by the member when approving a trade_import proposal. */
+  cashAdjustments?: { sourceId: string; kind: SourceCashSettlementKind }[];
+};
+
 /**
  * Applies an approved proposal. The status change and every ledger write happen in one
  * transaction, so a proposal is applied at most once and a failure leaves no partial data.
  */
-export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources, id: string, now = new Date()) {
+export async function approveProposal(
+  ctx: WorkspaceCtx,
+  sources: MarketSources,
+  id: string,
+  now = new Date(),
+  options: ApproveProposalOptions = {},
+) {
   const current = await getProposal(ctx, id);
   if (current.status !== "pending" || current.expiresAt <= now) throw new ProposalNotPendingError();
 
@@ -1015,8 +1175,17 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
 
         const txCtx = { ...ctx, db: tx as unknown as Db };
         const source = payload.source === "screenshot" ? "screenshot" : "proposal";
+        const latestBuyDateBySource = new Map<string, string>();
+        let latestTradeDate = "";
         for (const trade of included) {
+          if (trade.date > latestTradeDate) latestTradeDate = trade.date;
           const allocations = await resolveAllocationItems(txCtx, trade.allocations);
+          if (trade.side === "buy") {
+            for (const slice of allocations) {
+              const prev = latestBuyDateBySource.get(slice.capitalSourceId) ?? "";
+              if (trade.date > prev) latestBuyDateBySource.set(slice.capitalSourceId, trade.date);
+            }
+          }
           await recordTrade(txCtx, {
             accountId: payload.accountId,
             side: trade.side,
@@ -1030,6 +1199,19 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
             allocations,
             note: appendTimeToNote(trade.note || current.title, trade.executedTime),
             source,
+          });
+        }
+        const seenAdjustmentSources = new Set<string>();
+        for (const adj of options.cashAdjustments ?? []) {
+          if (seenAdjustmentSources.has(adj.sourceId)) continue;
+          seenAdjustmentSources.add(adj.sourceId);
+          const settleDate = latestBuyDateBySource.get(adj.sourceId) ?? latestTradeDate;
+          if (!settleDate) continue;
+          await settleSourceCashWithUnallocated(txCtx, {
+            accountId: payload.accountId,
+            sourceId: adj.sourceId,
+            kind: adj.kind,
+            date: settleDate,
           });
         }
       });
@@ -1075,7 +1257,7 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
       await recordOpeningBalance(txCtx, {
         accountId: payload.accountId,
         date: payload.date,
-        cashRial: payload.cashRial ?? 0n,
+        cashRial: payload.incremental ? payload.cashRial : (payload.cashRial ?? 0n),
         positions: included.map((position) => ({
           insCode: position.insCode!,
           quantity: position.quantity,
@@ -1083,6 +1265,7 @@ export async function approveProposal(ctx: WorkspaceCtx, sources: MarketSources,
           costRial: position.costRial,
         })),
         note: current.title,
+        allowIncremental: payload.incremental,
       });
       const entitled = payload.entitlements.filter((item) => item.insCode);
       if (entitled.length > 0) {

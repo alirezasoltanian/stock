@@ -9,6 +9,7 @@ import {
   sourceReallocation,
 } from "@/db/schema";
 import type { Db } from "@/db/types";
+import { formatToman } from "@/lib/format";
 import { averagePriceRial, replay } from "@/lib/ledger/engine";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
 import { LedgerRejectedError, type WorkspaceCtx } from "@/lib/portfolio/service";
@@ -21,6 +22,7 @@ import {
   type EntryAllocationInput,
 } from "./allocations";
 import {
+  CAPITAL_CASH_DUST_THRESHOLD_RIAL,
   computeProportionalAllocation,
   replayCapital,
   UNALLOCATED_SOURCE,
@@ -325,6 +327,63 @@ export async function recordSourceReallocation(
       .returning();
     return inserted;
   });
+}
+
+export type SourceCashSettlementKind = "sweep_dust_to_unallocated" | "top_up_from_unallocated";
+
+/**
+ * Applies a bounded (<= 900,000 Tomans by default) one-click cash settlement between a named capital source
+ * and the unallocated pool inside the given workspace context (can participate in an outer DB transaction):
+ * - `sweep_dust_to_unallocated`: if the source's cash is in (0, threshold], moves it to unallocated so source cash becomes 0.
+ * - `top_up_from_unallocated`: if the source's cash is in [-threshold, 0) and unallocated cash covers the deficit,
+ *   moves the exact deficit from unallocated to the source so source cash becomes 0.
+ */
+export async function settleSourceCashWithUnallocated(
+  ctx: WorkspaceCtx,
+  input: {
+    accountId: string;
+    sourceId: string;
+    kind: SourceCashSettlementKind;
+    date: string;
+    thresholdRial?: bigint;
+  },
+): Promise<{ applied: boolean; amountRial: bigint }> {
+  const threshold = input.thresholdRial ?? CAPITAL_CASH_DUST_THRESHOLD_RIAL;
+  const { entries, allocations, reallocations } = await loadCapitalEntriesForAccounts(ctx.db, ctx.organizationId, [input.accountId]);
+  const state = replayCapital(entries, allocations, reallocations);
+  const sourceCash = state.sources.get(input.sourceId)?.byAccount.get(input.accountId)?.cashRial ?? 0n;
+  const unallocatedCash = state.sources.get(UNALLOCATED_SOURCE)?.byAccount.get(input.accountId)?.cashRial ?? 0n;
+
+  if (input.kind === "sweep_dust_to_unallocated") {
+    if (sourceCash <= 0n || sourceCash > threshold) return { applied: false, amountRial: 0n };
+    await recordSourceReallocation(ctx, {
+      accountId: input.accountId,
+      date: input.date,
+      fromSourceId: input.sourceId,
+      toSourceId: null,
+      amountRial: sourceCash,
+      note: "تسویهٔ خُرده‌نقد باقیمانده با پول آزاد",
+    });
+    return { applied: true, amountRial: sourceCash };
+  }
+
+  if (sourceCash >= 0n) return { applied: false, amountRial: 0n };
+  const deficit = -sourceCash;
+  if (deficit > threshold) {
+    throw new Error(`کسری منبع (${formatToman(deficit)}) از سقف مجاز تسویهٔ سریع (${formatToman(threshold)}) بیشتر است.`);
+  }
+  if (unallocatedCash < deficit) {
+    throw new Error(`نقد پول آزاد (${formatToman(unallocatedCash)}) برای تکمیل کسری ${formatToman(deficit)} کافی نیست.`);
+  }
+  await recordSourceReallocation(ctx, {
+    accountId: input.accountId,
+    date: input.date,
+    fromSourceId: null,
+    toSourceId: input.sourceId,
+    amountRial: deficit,
+    note: "تکمیل کسری جزئی منبع از پول آزاد",
+  });
+  return { applied: true, amountRial: deficit };
 }
 
 export async function reverseSourceReallocation(ctx: WorkspaceCtx, reallocationId: string, note?: string) {

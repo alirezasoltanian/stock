@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { instrument, member, organization, user } from "@/db/schema";
+import { codalAlert, instrument, member, organization, user } from "@/db/schema";
 import { createConversation, loadMessages } from "@/lib/chat/conversations";
 import { forkBranchFromMain } from "@/lib/channels/service";
 import { replay } from "@/lib/ledger/engine";
@@ -511,6 +511,38 @@ describe("Bale bot router", () => {
     expect(callArg.inlineImages.size).toBe(1);
     expect([...callArg.inlineImages.values()][0]).toMatch(/^data:application\/pdf;base64,/);
     expect(bale.editedTexts.at(-1)?.text).toBe("دو نماد:\n- *بکهنوج*\n- *ونیرو*");
+  });
+
+  it("reads the quoted Codal notification for this turn only", async () => {
+    const url = "https://codal.ir/Reports/Decision.aspx?LetterSerial=abc";
+    const cells = [{ address: "E7", rowSequence: 7, columnSequence: 5, value: 2573194 }];
+    const data = { sheets: [{ tables: [{ cells }] }] };
+    const bale = makeMockBale();
+    await ctx.db.insert(codalAlert).values({
+      organizationId: "org", symbol: "ثمسکن", tracingNo: "901", title: "فعالیت ماهانه",
+      publishDateTime: "1405/10/07", url, notifiedAt: new Date(),
+    });
+    const runAssistant = vi.fn<NonNullable<BaleHandlerDeps["runAssistant"]>>(async () => ({
+      text: "گزارش دریافت شد", proposals: [], memorySuggestions: [],
+    }));
+    vi.stubEnv("MARKET_OFFLINE", "0");
+    vi.stubGlobal("fetch", async () => new Response("var datasource = " + JSON.stringify(data) + ";"));
+    try {
+      await handleBaleUpdate({ db: ctx.db, bale: bale.client, sources, runAssistant }, {
+        update_id: 902,
+        message: {
+          message_id: 902, from: { id: 777 }, chat: { id: 777 }, text: "چطور بوده؟",
+          reply_to_message: { message_id: 901, chat: { id: 777 }, text: "📢 گزارش جدید کدال — ثمسکن\nکد پیگیری: ۹۰۱" },
+        },
+      });
+      const input = runAssistant.mock.calls[0][0];
+      expect(JSON.stringify(input.transcript.at(-1))).toContain("E7=2573194");
+      expect(bale.editedTexts.at(-1)?.replyMarkup?.inline_keyboard[0][0].url).toBe(url);
+      expect(JSON.stringify(await loadMessages(ws(), input.conversationId!))).not.toContain("E7=2573194");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("includes reply_to_message context when replying to a Bale alert and handles audio/ogg voice messages without crashing", async () => {

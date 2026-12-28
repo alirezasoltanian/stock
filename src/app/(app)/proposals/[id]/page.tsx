@@ -24,7 +24,7 @@ import { buildPortfolioRuleSnapshot, listPersonalRules } from "@/lib/journal/ser
 import { liveSources } from "@/lib/market/sources";
 import { listAccounts } from "@/lib/portfolio/service";
 import { detectAccountTradeDuplicates, estimateProjectedCashRial } from "@/lib/proposals/duplicates";
-import { getProposal } from "@/lib/proposals/service";
+import { getProposal, inspectTradeBatchReadiness } from "@/lib/proposals/service";
 import { formatQuantityFa, formatQuantityPlain, isCryptoInsCode, tradeValueRial } from "@/lib/quantity";
 
 export const metadata: Metadata = { title: "بازبینی پیشنهاد" };
@@ -236,26 +236,36 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
       .filter((trade) => trade.side === "sell")
       .reduce((sum, trade) => sum + tradeValueRial(trade.quantity, trade.priceRial, trade.insCode), 0n);
 
-    const liveDuplicateCheck =
+    const [liveDuplicateCheck, liveReadiness] =
       status === "pending"
-        ? await detectAccountTradeDuplicates(
-            ctx,
-            item.payload.accountId,
-            item.payload.trades.map((trade, index) => ({
-              index,
-              insCode: trade.insCode,
-              symbol: trade.symbol,
-              side: trade.side,
-              date: trade.date,
-              quantity: trade.quantity,
-              priceRial: trade.priceRial,
-              executedTime: trade.executedTime,
-              note: trade.note,
-              excluded: trade.excluded,
-            })),
-            { excludeProposalId: item.id },
-          )
-        : null;
+        ? await Promise.all([
+            detectAccountTradeDuplicates(
+              ctx,
+              item.payload.accountId,
+              item.payload.trades.map((trade, index) => ({
+                index,
+                insCode: trade.insCode,
+                symbol: trade.symbol,
+                side: trade.side,
+                date: trade.date,
+                quantity: trade.quantity,
+                priceRial: trade.priceRial,
+                executedTime: trade.executedTime,
+                note: trade.note,
+                excluded: trade.excluded,
+              })),
+              { excludeProposalId: item.id },
+            ),
+            inspectTradeBatchReadiness(ctx, item.payload.accountId, item.payload.trades),
+          ])
+        : [null, null];
+    const cashAdjustments = (liveReadiness?.cashAdjustments ?? []).map((adj) => ({
+      kind: adj.kind,
+      sourceId: adj.sourceId,
+      sourceName: adj.sourceName,
+      amountToman: formatToman(adj.amountRial),
+      label: adj.label,
+    }));
     const projectedCash =
       liveDuplicateCheck && included.length > 0
         ? estimateProjectedCashRial(liveDuplicateCheck.currentCashRial, item.payload.trades)
@@ -376,6 +386,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
               editable={editable}
               sources={sourceOptions}
               holdersByInsCode={holdersByInsCode}
+              cashAdjustments={cashAdjustments}
               trades={item.payload.trades.map((trade, index) => ({
                 symbol: trade.symbol,
                 status: trade.status,
@@ -448,7 +459,9 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
           <CardDescription>
             {payload.source === "mofid_excel"
               ? "میانگین خرید با کارمزد و بدون تعدیل سود نقدی است؛ همان عددی که دفتر کل نگه می‌دارد."
-              : "میانگین خرید از قیمت سربه‌سرِ تصویر ساخته شده است؛ اگر خروجی اکسل دارید، دقیق‌تر است."}
+              : payload.source === "agah_excel"
+                ? "بهای تمام‌شده و میانگین خرید دقیقاً از خروجی اکسل سبد سهام آگاه خوانده شده است؛ ردیف‌های با تعداد سپرده‌گذاری صفر به‌طور پیش‌فرض تیک‌نخورده‌اند."
+                : "میانگین خرید از قیمت سربه‌سرِ تصویر ساخته شده است؛ اگر خروجی اکسل دارید، دقیق‌تر است."}
           </CardDescription>
         </CardHeader>
         <CardContent>

@@ -7,6 +7,7 @@ import { formatQuantityFa, tradeValueRial } from "@/lib/quantity";
 
 import { loadCapitalEntriesForAccounts } from "./allocations";
 import {
+  CAPITAL_CASH_DUST_THRESHOLD_RIAL,
   computeProportionalAllocation,
   replayCapital,
   UNALLOCATED_SOURCE,
@@ -27,33 +28,46 @@ export type PositionInferenceResult =
 
 /**
  * Infers the capital source for a cash-consuming action (buy or withdrawal) inside one account.
- * Automatically infers ONLY when strictly one source has positive cash, it is a named source
- * (i.e. unallocated cash <= 0), and its cash covers the required amount (with 5% tolerance for buy fees).
+ * Automatically infers ONLY when strictly one significant source has positive cash, it is a named source
+ * (i.e. unallocated cash <= dust threshold), and its cash covers the required amount (with 5% tolerance for buy fees).
+ *
+ * Parked dust cash (<= `dustThresholdRial`, default 900,000 Tomans) is ignored whenever another significant
+ * source exists or when the dust cannot even cover the required amount, so tiny leftover balances never
+ * pollute or trigger ambiguity warnings on unrelated future buys.
  */
 export function inferCashSourceFromState(
   capState: CapitalReplayResult,
   accountId: string,
   requiredRial: bigint,
-  options: { allowFeeTolerance?: boolean } = {},
+  options: { allowFeeTolerance?: boolean; dustThresholdRial?: bigint } = {},
 ): CashInferenceResult {
+  const dustThreshold = options.dustThresholdRial ?? CAPITAL_CASH_DUST_THRESHOLD_RIAL;
+  const coversRequired = (available: bigint) =>
+    options.allowFeeTolerance ? available * 105n >= requiredRial * 100n : available >= requiredRial;
+
   const positive: { sourceId: string; cashRial: bigint }[] = [];
   for (const [sourceId, src] of capState.sources) {
     const cash = src.byAccount.get(accountId)?.cashRial ?? 0n;
     if (cash > 0n) positive.push({ sourceId, cashRial: cash });
   }
 
-  const hasNamed = positive.some((item) => item.sourceId !== UNALLOCATED_SOURCE);
+  const significant = positive.filter((item) => item.cashRial > dustThreshold);
+  const pool =
+    significant.length > 0
+      ? significant
+      : positive.filter((item) => coversRequired(item.cashRial));
+
+  const hasNamed = pool.some((item) => item.sourceId !== UNALLOCATED_SOURCE);
   if (!hasNamed) return { status: "none" };
 
-  if (positive.length === 1 && positive[0].sourceId !== UNALLOCATED_SOURCE) {
-    const available = positive[0].cashRial;
-    const covers = options.allowFeeTolerance ? available * 105n >= requiredRial * 100n : available >= requiredRial;
-    if (covers) {
-      return { status: "inferred", sourceId: positive[0].sourceId, cashRial: available };
+  if (pool.length === 1 && pool[0].sourceId !== UNALLOCATED_SOURCE) {
+    const available = pool[0].cashRial;
+    if (coversRequired(available)) {
+      return { status: "inferred", sourceId: pool[0].sourceId, cashRial: available };
     }
   }
 
-  return { status: "ambiguous", candidates: positive };
+  return { status: "ambiguous", candidates: pool };
 }
 
 /**

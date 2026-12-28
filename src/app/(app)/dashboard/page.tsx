@@ -10,7 +10,8 @@ import { ScopeSelect } from "@/components/portfolio/scope-select";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
+import { bigintSortValue } from "@/components/ui/data-table-utils";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { formatJalali, formatNumberFa, formatPercent, formatToman } from "@/lib/format";
@@ -20,6 +21,14 @@ import { listAccounts, listBrokers, listHolders, listPortfolios } from "@/lib/po
 import { pendingEntitlementsWithValue } from "@/lib/proposals/entitlements";
 
 export const metadata: Metadata = { title: "داشبورد" };
+
+const portfolioComparisonColumns: DataTableColumn[] = [
+  { id: "portfolio", label: "پورتفولیو" },
+  { id: "netWorth", label: "ارزش خالص", align: "end", cellClassName: "tabular-nums" },
+  { id: "unrealizedPnl", label: "سود و زیان باز", align: "end" },
+  { id: "portfolioReturn", label: "بازده", align: "end", cellClassName: "tabular-nums" },
+  { id: "indexReturn", label: "شاخص در همان مدت", align: "end", cellClassName: "tabular-nums" },
+];
 
 function ReturnStat({ label, value }: { label: string; value: number | null }) {
   return (
@@ -66,7 +75,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     pendingEntitlementsWithValue(ctx, accountIds),
     portfolios.length > 1
       ? Promise.all(
-          portfolios.map(async (portfolio) => ({ portfolio, overview: await portfolioOverview(ctx, liveSources, portfolio.accountIds) })),
+          portfolios.map(async (portfolio) => {
+            const portfolioView = await portfolioOverview(ctx, liveSources, portfolio.accountIds);
+            return { portfolio, overview: portfolioView, returns: comparisonSeries(portfolioView.series).at(-1) };
+          }),
         )
       : Promise.resolve([]),
   ]);
@@ -169,7 +181,11 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
           {chartData.length > 1 ? (
             <PerformanceChart data={chartData} />
           ) : (
-            <p className="text-sm text-muted-foreground">برای نمایش نمودار هنوز دادهٔ کافی از تاریخ شروع مشترک نداریم.</p>
+            <p className="text-sm text-muted-foreground">
+              {overview.since && !series.length
+                ? "تاریخچهٔ قیمت دارایی‌ها کامل نیست. بازده تا دریافت قیمت‌های لازم نمایش داده نمی‌شود."
+                : "برای نمایش نمودار هنوز دادهٔ کافی از تاریخ شروع مشترک نداریم."}
+            </p>
           )}
         </CardContent>
       </Card>
@@ -192,34 +208,32 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             <CardTitle>مقایسه‌ی پورتفولیوها</CardTitle>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>پورتفولیو</TableHead>
-                  <TableHead className="text-end">ارزش خالص</TableHead>
-                  <TableHead className="text-end">سود و زیان باز</TableHead>
-                  <TableHead className="text-end">بازده</TableHead>
-                  <TableHead className="text-end">شاخص در همان مدت</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {comparison.map(({ portfolio, overview: item }) => (
-                  <TableRow key={portfolio.id}>
-                    <TableCell>
-                      <Link href={`/dashboard?portfolio=${portfolio.id}`} className="font-medium underline-offset-4 hover:underline">
-                        {portfolio.name}
-                      </Link>
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">{formatToman(item.totals.netWorthRial)}</TableCell>
-                    <TableCell className="text-end">
-                      <PnlText value={item.totals.unrealizedPnlRial} />
-                    </TableCell>
-                    <TableCell className="text-end tabular-nums">{formatPercent(item.series.at(-1)?.portfolioReturn ?? null)}</TableCell>
-                    <TableCell className="text-end tabular-nums">{formatPercent(item.series.at(-1)?.indexReturn ?? null)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <DataTable
+              storageKey="dashboard-portfolio-comparison"
+              caption="مقایسه‌ی پورتفولیوها"
+              columns={portfolioComparisonColumns}
+              rows={comparison.map(({ portfolio, overview: item, returns }) => ({
+                id: portfolio.id,
+                cells: {
+                  portfolio: (
+                    <Link href={`/dashboard?portfolio=${portfolio.id}`} className="font-medium underline-offset-4 hover:underline">
+                      {portfolio.name}
+                    </Link>
+                  ),
+                  netWorth: formatToman(item.totals.netWorthRial),
+                  unrealizedPnl: <PnlText value={item.totals.unrealizedPnlRial} />,
+                  portfolioReturn: formatPercent(returns?.portfolio ?? null),
+                  indexReturn: formatPercent(returns?.index ?? null),
+                },
+                sortValues: {
+                  portfolio: portfolio.name,
+                  netWorth: bigintSortValue(item.totals.netWorthRial),
+                  unrealizedPnl: bigintSortValue(item.totals.unrealizedPnlRial),
+                  portfolioReturn: returns?.portfolio ?? null,
+                  indexReturn: returns?.index ?? null,
+                },
+              }))}
+            />
           </CardContent>
         </Card>
       )}

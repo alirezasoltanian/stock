@@ -87,7 +87,7 @@ export function valueHoldings(
 
 const EXTERNAL_FLOWS = new Set(["opening_position", "opening_cash", "deposit", "withdrawal", "transfer_in", "transfer_out"]);
 
-function externalFlow(event: LedgerEvent, closeOnDay: (insCode: string) => bigint | undefined) {
+function externalFlow(event: LedgerEvent, closeOnDay: (insCode: string) => bigint) {
   switch (event.kind) {
     case "opening_cash":
     case "deposit":
@@ -95,12 +95,12 @@ function externalFlow(event: LedgerEvent, closeOnDay: (insCode: string) => bigin
     case "withdrawal":
       return -event.amountRial;
     case "opening_position":
-      return tradeValueRial(event.quantity, closeOnDay(event.insCode) ?? event.priceRial, event.insCode);
+      return tradeValueRial(event.quantity, closeOnDay(event.insCode), event.insCode);
     case "transfer_in":
-      if (event.insCode && event.quantity) return tradeValueRial(event.quantity, closeOnDay(event.insCode) ?? event.priceRial ?? 0n, event.insCode);
+      if (event.insCode && event.quantity) return tradeValueRial(event.quantity, closeOnDay(event.insCode), event.insCode);
       return event.amountRial ?? 0n;
     case "transfer_out":
-      if (event.insCode && event.quantity) return -tradeValueRial(event.quantity, closeOnDay(event.insCode) ?? 0n, event.insCode);
+      if (event.insCode && event.quantity) return -tradeValueRial(event.quantity, closeOnDay(event.insCode), event.insCode);
       return -(event.amountRial ?? 0n);
     default:
       return 0n;
@@ -158,13 +158,33 @@ export function dailyPerformance(
   let growth = 1;
   let previousWorth: bigint | null = null;
 
-  for (const date of dates) {
+  const first = dates[0];
+  const end = dates.at(-1);
+  if (!first || !end) return [];
+  // Seed holiday openings with the last known close, never a future quote or acquisition cost.
+  for (const [code, history] of closes) {
+    let latest = "";
+    for (const [day, price] of history) {
+      if (day < first && day > latest && price > 0n) {
+        latest = day;
+        lastClose.set(code, price);
+      }
+    }
+  }
+  const calendar = new Set(dates);
+  for (const { date } of active) if (date >= first && date <= end) calendar.add(date);
+  for (const date of [...calendar].toSorted()) {
     for (const [insCode, byDate] of closes) {
       const close = byDate.get(date);
-      if (close !== undefined) lastClose.set(insCode, close);
+      if (close !== undefined && close > 0n) lastClose.set(insCode, close);
     }
 
     const todays = active.filter((entry) => entry.date === date);
+    // An unpriced security flow would turn historical gains into new performance.
+    for (const { event } of todays) {
+      if ((event.kind === "opening_position" || event.kind === "transfer_in" || event.kind === "transfer_out")
+        && event.insCode && event.quantity && !lastClose.has(event.insCode)) return [];
+    }
     const flowRial = todays
       .filter((entry) => {
         if (!EXTERNAL_FLOWS.has(entry.event.kind)) return false;
@@ -177,18 +197,21 @@ export function dailyPerformance(
         }
         return true;
       })
-      .reduce((sum, entry) => sum + externalFlow(entry.event, (insCode) => lastClose.get(insCode)), 0n);
+      .reduce((sum, entry) => sum + externalFlow(entry.event, (insCode) => lastClose.get(insCode)!), 0n);
 
     const state = replay(sorted.filter((entry) => entry.date <= date).map((entry) => entry.event));
     let netWorthRial = state.cashRial;
     for (const [insCode, position] of state.positions) {
       const close = lastClose.get(insCode);
-      netWorthRial += close !== undefined ? tradeValueRial(position.quantity, close, insCode) : position.costRial;
+      if (close === undefined) return [];
+      netWorthRial += tradeValueRial(position.quantity, close, insCode);
     }
     for (const pair of inTransitPairs) {
       if (pair.outDate <= date && date < pair.inDate) {
         if (pair.outEvent.insCode && pair.outEvent.quantity) {
-          netWorthRial += tradeValueRial(pair.outEvent.quantity, lastClose.get(pair.outEvent.insCode) ?? 0n, pair.outEvent.insCode);
+          const close = lastClose.get(pair.outEvent.insCode);
+          if (close === undefined) return [];
+          netWorthRial += tradeValueRial(pair.outEvent.quantity, close, pair.outEvent.insCode);
         } else if (pair.outEvent.amountRial) {
           netWorthRial += pair.outEvent.amountRial;
         }

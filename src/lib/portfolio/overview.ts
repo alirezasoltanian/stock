@@ -4,7 +4,7 @@ import { fxDaily, indexDaily, instrument } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
 import { replay, type LedgerProblem } from "@/lib/ledger/engine";
-import { ensureInstrument, refreshQuotes, storedHistory, syncIndex, syncUsdt, type Quote } from "@/lib/market/service";
+import { ensureInstrument, performanceHistory, refreshQuotes, syncIndex, syncUsdt, type Quote } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { quantityScale } from "@/lib/quantity";
 
@@ -73,7 +73,11 @@ export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSource
   });
 
   const since = entries.length ? entries.reduce((min, entry) => (entry.date < min ? entry.date : min), entries[0].date) : null;
-  const series = since ? await performanceSeries(ctx, sources, entries, insCodes, since, today, now) : [];
+  const historicalCodes = new Set(insCodes);
+  for (const { event } of entries) {
+    if ("insCode" in event && event.insCode) historicalCodes.add(event.insCode);
+  }
+  const series = since ? await performanceSeries(ctx, sources, entries, [...historicalCodes], since, today, now) : [];
 
   return {
     since,
@@ -105,9 +109,14 @@ async function performanceSeries(
   today: string,
   now: Date,
 ) {
-  const [latestIndex] = await ctx.db.select().from(indexDaily).orderBy(desc(indexDaily.tradeDate)).limit(1);
-  if (!latestIndex || latestIndex.fetchedAt.getTime() < now.getTime() - 6 * 60 * 60 * 1000) {
-    await bestEffort("index sync", () => syncIndex(ctx.db, sources));
+  const [latestIndex] = await ctx.db.select().from(indexDaily).where(eq(indexDaily.indexCode, TEDPIX_INS_CODE)).orderBy(desc(indexDaily.tradeDate)).limit(1);
+  const [baseIndex] = await ctx.db.select().from(indexDaily)
+    .where(and(eq(indexDaily.indexCode, TEDPIX_INS_CODE), lte(indexDaily.tradeDate, since)))
+    .orderBy(desc(indexDaily.tradeDate)).limit(1);
+  const maxAge = latestIndex?.tradeDate === today ? 6 * 60 * 60_000 : 10 * 60_000;
+  if (!baseIndex || !latestIndex || latestIndex.fetchedAt.getTime() < now.getTime() - maxAge) {
+    const days = Math.ceil((Date.parse(today) - Date.parse(since)) / 86400000);
+    await bestEffort("index sync", () => syncIndex(ctx.db, sources, Math.max(400, days + 30)));
   }
   const [todayFx] = await ctx.db
     .select()
@@ -118,7 +127,7 @@ async function performanceSeries(
   }
 
   const [prices, indexRows, fxRows] = await Promise.all([
-    storedHistory(ctx.db, insCodes, since),
+    performanceHistory(ctx.db, sources, insCodes, since, now),
     ctx.db
       .select()
       .from(indexDaily)

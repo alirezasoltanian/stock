@@ -5,7 +5,7 @@ import type { MarketSources } from "@/lib/market/sources";
 import { createTestDb } from "@/test/db";
 
 import { portfolioOverview } from "./overview";
-import { createAccount, createBroker, createHolder, recordOpeningBalance } from "./service";
+import { createAccount, createBroker, createHolder, recordOpeningBalance, recordTrade } from "./service";
 
 const FOLAD = "46348559193224090";
 let ctx: Awaited<ReturnType<typeof createTestDb>>;
@@ -18,7 +18,7 @@ const sources = {
       throw new Error("not needed: instrument is seeded");
     },
     quote: async () => ({ tradeDate: "2026-11-11", closeRial: 5000n, lastRial: 5100n, yesterdayRial: 4800n }),
-    history: async () => [],
+    history: async () => [{ tradeDate: "2026-11-10", closeRial: 4800n, lastRial: 4800n, yesterdayRial: 4700n }],
     indexHistory: async () => [
       { tradeDate: "2026-11-10", value: "8000000" },
       { tradeDate: "2026-11-11", value: "8400000" },
@@ -65,7 +65,27 @@ describe("portfolio overview", () => {
     const { series } = await portfolioOverview(ws(), sources, accounts, new Date("2026-11-13T09:00:00Z"));
     expect(series.map((day) => day.date)).toEqual(["2026-11-10", "2026-11-11", "2026-11-13"]);
     expect(series.at(-1)?.indexReturn).toBeCloseTo(0.05, 10);
+    expect(series[0].netWorthRial).toBe(10_600_000n);
+    expect(series.at(-1)?.portfolioReturn).toBeCloseTo(11 / 10.6 - 1, 10);
     expect(series.at(-1)?.usdtReturn).toBe(0);
+  });
+
+  it("backfills even a fully sold position and excludes appreciation before the opening date", async () => {
+    const holder = await createHolder(ws(), "آزمون");
+    const broker = await createBroker(ws(), "آزمون");
+    const { id: accountId } = await createAccount(ws(), { holderId: holder.id, brokerId: broker.id });
+    const insCode = "987654321";
+    await ctx.db.insert(instrument).values({ insCode, symbol: "موج", name: "موج", market: "tse", kind: "stock" });
+    await recordOpeningBalance(ws(), { accountId, date: "2026-11-10", cashRial: 0n,
+      positions: [{ insCode, quantity: 100n, avgPriceRial: 1000n }] });
+    await recordTrade(ws(), { accountId, insCode, date: "2026-11-11", side: "sell",
+      quantity: 100n, priceRial: 5040n, feeRial: 0n, taxRial: 0n });
+    const now = new Date("2026-11-13T09:00:00Z");
+    const offline = { ...sources, tsetmc: { ...sources.tsetmc, history: async () => [] } };
+    expect((await portfolioOverview(ws(), offline, [accountId], now)).series).toEqual([]);
+    const overview = await portfolioOverview(ws(), sources, [accountId], now);
+    expect(overview.rows).toEqual([]);
+    expect(overview.series.at(-1)?.portfolioReturn).toBeCloseTo(0.05, 10);
   });
 
   it("measures the index from its last close on or before the start, even if the start is a non-trading day", async () => {

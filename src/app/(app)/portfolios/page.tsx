@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
 import { ledgerEntry } from "@/db/schema";
 import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
@@ -16,6 +16,13 @@ import { formatNumberFa } from "@/lib/format";
 import { listAccounts, listBrokers, listHolders, listPortfolios } from "@/lib/portfolio/service";
 
 export const metadata: Metadata = { title: "پورتفولیوها" };
+
+const brokerAccountsColumns: DataTableColumn[] = [
+  { id: "holder", label: "سهامدار" },
+  { id: "broker", label: "کارگزاری" },
+  { id: "portfolios", label: "پورتفولیوها" },
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
 
 export default async function PortfoliosPage() {
   const { ctx, workspace } = await workspaceCtx();
@@ -69,49 +76,51 @@ export default async function PortfoliosPage() {
               )}
             </Empty>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>سهامدار</TableHead>
-                  <TableHead>کارگزاری</TableHead>
-                  <TableHead>پورتفولیوها</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {accounts.map((account) => (
-                  <TableRow key={account.id}>
-                    <TableCell>
-                      <Link href={`/accounts/${account.id}`} className="font-medium underline-offset-4 hover:underline">
-                        {account.holderName}
-                      </Link>
-                      {account.label && <span className="text-xs text-muted-foreground"> · {account.label}</span>}
-                    </TableCell>
-                    <TableCell>{account.brokerName}</TableCell>
-                    <TableCell className="flex flex-wrap gap-1">
-                      {portfolios
-                        .filter((portfolio) => portfolio.accountIds.includes(account.id))
-                        .map((portfolio) => (
+            <DataTable
+              storageKey="portfolios-accounts"
+              caption="حساب‌های کارگزاری"
+              columns={brokerAccountsColumns}
+              rows={accounts.map((account) => {
+                const accountPortfolios = portfolios.filter((portfolio) => portfolio.accountIds.includes(account.id));
+                return {
+                  id: account.id,
+                  cells: {
+                    holder: (
+                      <>
+                        <Link href={`/accounts/${account.id}`} className="font-medium underline-offset-4 hover:underline">
+                          {account.holderName}
+                        </Link>
+                        {account.label && <span className="text-xs text-muted-foreground"> · {account.label}</span>}
+                      </>
+                    ),
+                    broker: account.brokerName,
+                    portfolios: (
+                      <div className="flex flex-wrap gap-1">
+                        {accountPortfolios.map((portfolio) => (
                           <Badge key={portfolio.id} variant="secondary">
                             {portfolio.name}
                           </Badge>
                         ))}
-                    </TableCell>
-                    <TableCell className="text-end">
-                      {withLedger.has(account.id) ? (
-                        <Link href={`/accounts/${account.id}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
-                          مشاهده
-                        </Link>
-                      ) : (
-                        <Link href={`/accounts/${account.id}`} className={buttonVariants({ size: "sm" })}>
-                          ثبت تراز افتتاحیه
-                        </Link>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                      </div>
+                    ),
+                    actions: withLedger.has(account.id) ? (
+                      <Link href={`/accounts/${account.id}`} className={buttonVariants({ variant: "ghost", size: "sm" })}>
+                        مشاهده
+                      </Link>
+                    ) : (
+                      <Link href={`/accounts/${account.id}`} className={buttonVariants({ size: "sm" })}>
+                        ثبت تراز افتتاحیه
+                      </Link>
+                    ),
+                  },
+                  sortValues: {
+                    holder: account.holderName,
+                    broker: account.brokerName,
+                    portfolios: accountPortfolios.map((p) => p.name).join("، "),
+                  },
+                };
+              })}
+            />
           )}
         </CardContent>
       </Card>

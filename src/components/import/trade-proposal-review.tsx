@@ -27,6 +27,14 @@ import { isCryptoInsCode } from "@/lib/quantity";
 
 import { ProposalAllocationButton, type ProposalAllocationView } from "./proposal-allocation-button";
 
+export type ReviewCashAdjustment = {
+  kind: "sweep_dust_to_unallocated" | "top_up_from_unallocated";
+  sourceId: string;
+  sourceName: string;
+  amountToman: string;
+  label: string;
+};
+
 export type ReviewTrade = {
   symbol: string;
   status: "resolved" | "ambiguous" | "unresolved";
@@ -238,16 +246,19 @@ export function TradeProposalReview({
   trades,
   sources = [],
   holdersByInsCode = {},
+  cashAdjustments = [],
 }: {
   proposalId: string;
   editable: boolean;
   trades: ReviewTrade[];
   sources?: AccountSourceOption[];
   holdersByInsCode?: Record<string, SymbolHolderOption[]>;
+  cashAdjustments?: ReviewCashAdjustment[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [confirmDuplicateOpen, setConfirmDuplicateOpen] = useState(false);
+  const [selectedAdjustments, setSelectedAdjustments] = useState<Record<string, boolean>>({});
 
   const run = (action: () => Promise<ActionResult>, success?: string) =>
     startTransition(async () => {
@@ -263,9 +274,19 @@ export function TradeProposalReview({
     .map((trade, index) => ({ trade, index }))
     .filter(({ trade }) => !trade.excluded && Boolean(trade.duplicateWarning));
 
+  const activeAdjustments = cashAdjustments.filter((adj) => selectedAdjustments[`${adj.sourceId}:${adj.kind}`]);
+
   const approveNow = () => {
     setConfirmDuplicateOpen(false);
-    run(() => decideProposalAction({ proposalId, decision: "approve" }), "معامله‌ها در دفتر کل ثبت شدند.");
+    run(
+      () =>
+        decideProposalAction({
+          proposalId,
+          decision: "approve",
+          cashAdjustments: activeAdjustments.map((adj) => ({ sourceId: adj.sourceId, kind: adj.kind })),
+        }),
+      activeAdjustments.length > 0 ? "معامله‌ها و تراز خُرده‌نقد در دفتر کل ثبت شدند." : "معامله‌ها در دفتر کل ثبت شدند.",
+    );
   };
 
   return (
@@ -298,6 +319,37 @@ export function TradeProposalReview({
           ))}
         </TableBody>
       </Table>
+
+      {editable && cashAdjustments.length > 0 && (
+        <div className="grid gap-2.5 rounded-lg border bg-muted/30 p-3.5">
+          <div className="text-sm font-medium">تراز اختلاف خُرده‌نقد با پول آزاد (اختیاری)</div>
+          <div className="grid gap-2">
+            {cashAdjustments.map((adj) => {
+              const key = `${adj.sourceId}:${adj.kind}`;
+              const checked = Boolean(selectedAdjustments[key]);
+              return (
+                <label key={key} className="flex cursor-pointer items-start gap-2.5 text-sm">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={checked}
+                    disabled={pending}
+                    onCheckedChange={(next) =>
+                      setSelectedAdjustments((prev) => ({
+                        ...prev,
+                        [key]: next === true,
+                      }))
+                    }
+                  />
+                  <span>{adj.label}</span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            اگر تیک نزنید، خُرده‌نقد تا ۹۰۰ هزار تومان همان‌جا پارک می‌ماند و در خریدهای بعدی مزاحمت یا سؤال اضافه ایجاد نمی‌کند.
+          </p>
+        </div>
+      )}
 
       {editable && (
         <div className="flex flex-wrap items-center gap-3">

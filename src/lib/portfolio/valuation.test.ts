@@ -89,4 +89,16 @@ describe("daily performance", () => {
     expect(series[2].cumulativeReturn).toBeCloseTo(0.05, 10);
     expect(series[3].cumulativeReturn).toBeCloseTo(1.05 * (421 / 410) - 1, 10);
   });
+
+  it("includes non-trading cash flow dates and carries the prior close into a holiday opening", () => {
+    const prices = new Map([[FOLAD, new Map([["2026-10-31", 2000n], ["2026-11-04", 2100n]])]]);
+    const series = dailyPerformance(entries, prices, ["2026-11-01", "2026-11-04"]);
+    expect(series.map(day => day.netWorthRial)).toEqual([300_000n, 500_000n, 510_000n]);
+    expect(series.at(-1)?.cumulativeReturn).toBeCloseTo(0.02, 10);
+  });
+
+  it("withholds returns without an opening price even when cost and later closes exist", () => {
+    const prices = new Map([[FOLAD, new Map([["2026-11-04", 2100n]])]]);
+    expect(dailyPerformance(entries, prices, ["2026-11-01", "2026-11-04"])).toEqual([]);
+  });
 });

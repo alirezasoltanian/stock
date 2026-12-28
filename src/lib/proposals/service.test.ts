@@ -464,4 +464,47 @@ describe("cash move proposals", () => {
     expect(opening.canQuickApprove).toBe(false);
     expect(opening.reviewHint).toBeNull();
   });
+
+  it("preserves default-excluded rows and warnings for Agah Excel opening imports", async () => {
+    const agahAcc = await freshAccount("آگاه-تست");
+    const created = await createOpeningImportProposal(ws(), sources, {
+      accountId: agahAcc,
+      source: "agah_excel",
+      date: "2026-12-28",
+      cashRial: 0n,
+      rows: [
+        {
+          symbol: "شبندر",
+          description: "پالایش نفت بندرعباس",
+          quantity: 1000n,
+          avgPriceRial: 9000n,
+          costRial: 9_000_000n,
+          valueRial: 11_900_000n,
+          excluded: false,
+        },
+        {
+          symbol: "تاصیکوح",
+          description: "ح. تامین سرمایه",
+          quantity: 500n,
+          avgPriceRial: 2000n,
+          costRial: 1_000_000n,
+          valueRial: 0n,
+          excluded: true,
+          warning: "تعداد سپرده‌گذاری این نماد در فایل آگاه صفر است؛ به‌طور پیش‌فرض کنار گذاشته شد.",
+        },
+      ],
+    });
+    expect(created.title).toContain("خروجی اکسل آگاه");
+    const loaded = await getProposal(ws(), created.id);
+    if (loaded.kind !== "opening_import") throw new Error("expected opening_import");
+    expect(loaded.payload.source).toBe("agah_excel");
+    expect(loaded.payload.positions[0]).toMatchObject({ symbol: "شبندر", status: "resolved", excluded: false });
+    expect(loaded.payload.positions[1]).toMatchObject({ symbol: "تاصیکوح", status: "resolved", excluded: true });
+    expect(loaded.payload.positions[1].checkWarning).toContain("سپرده‌گذاری");
+
+    await approveProposal(ws(), sources, created.id);
+    const state = replay((await loadEvents(ws(), [agahAcc])).map((e) => e.event));
+    expect(state.positions.get(SHABANDAR)?.quantity).toBe(1000n);
+    expect(state.positions.has(TAPICO_RIGHTS)).toBe(false);
+  });
 });

@@ -9,9 +9,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DataTable, type DataTableColumn, type DataTableSortValue } from "@/components/ui/data-table";
 
-export type EntitlementView = { id: string; label: string; quantity: string; estimate: string | null; isRights: boolean };
+export type EntitlementView = {
+  id: string;
+  label: string;
+  quantity: string;
+  quantitySort?: DataTableSortValue;
+  estimate: string | null;
+  estimateSort?: DataTableSortValue;
+  isRights: boolean;
+};
 
 function CreditDialog({ item, today }: { item: EntitlementView; today: string }) {
   const router = useRouter();
@@ -56,49 +64,59 @@ function CreditDialog({ item, today }: { item: EntitlementView; today: string })
   );
 }
 
+const baseEntitlementColumns: DataTableColumn[] = [
+  { id: "label", label: "مورد" },
+  { id: "quantity", label: "تعداد", align: "end", cellClassName: "tabular-nums" },
+  { id: "estimate", label: "ارزش تقریبی", align: "end", cellClassName: "tabular-nums" },
+];
+
+const editableEntitlementColumns: DataTableColumn[] = [
+  ...baseEntitlementColumns,
+  { id: "actions", label: "", sortable: false, hideable: false, align: "end" },
+];
+
 /** Bonus shares and rights that belong to the account but have not arrived yet. */
 export function EntitlementsTable({ items, today, editable }: { items: EntitlementView[]; today: string; editable: boolean }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
 
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>مورد</TableHead>
-          <TableHead className="text-end">تعداد</TableHead>
-          <TableHead className="text-end">ارزش تقریبی</TableHead>
-          {editable && <TableHead />}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {items.map((item) => (
-          <TableRow key={item.id}>
-            <TableCell>{item.label}</TableCell>
-            <TableCell className="text-end tabular-nums">{item.quantity}</TableCell>
-            <TableCell className="text-end tabular-nums">{item.estimate ?? "—"}</TableCell>
-            {editable && (
-              <TableCell className="flex justify-end gap-2">
-                <CreditDialog item={item} today={today} />
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={pending}
-                  onClick={() =>
-                    startTransition(async () => {
-                      const result = await resolveEntitlementAction({ id: item.id, decision: "dismiss" });
-                      if (!result.ok) return void toast.error(result.error);
-                      router.refresh();
-                    })
-                  }
-                >
-                  کنار بگذار
-                </Button>
-              </TableCell>
-            )}
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable
+      storageKey="account-entitlements"
+      caption="در انتظار واریز"
+      columns={editable ? editableEntitlementColumns : baseEntitlementColumns}
+      rows={items.map((item) => ({
+        id: item.id,
+        cells: {
+          label: item.label,
+          quantity: item.quantity,
+          estimate: item.estimate ?? "—",
+          actions: editable ? (
+            <div className="flex justify-end gap-2">
+              <CreditDialog item={item} today={today} />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={pending}
+                onClick={() =>
+                  startTransition(async () => {
+                    const result = await resolveEntitlementAction({ id: item.id, decision: "dismiss" });
+                    if (!result.ok) return void toast.error(result.error);
+                    router.refresh();
+                  })
+                }
+              >
+                کنار بگذار
+              </Button>
+            </div>
+          ) : null,
+        },
+        sortValues: {
+          label: item.label,
+          quantity: item.quantitySort ?? item.quantity,
+          estimate: item.estimateSort ?? item.estimate,
+        },
+      }))}
+    />
   );
 }

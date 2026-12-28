@@ -35,6 +35,7 @@ async function main() {
     await boss.work(job.name, job.handler);
     if (job.cron) await boss.schedule(job.name, job.cron, null, { tz: TIMEZONE });
   }
+  await boss.send("technical.support-close");
   console.log(`[worker] started with ${jobs.length} job(s)`);
 
   const botAbort = new AbortController();
