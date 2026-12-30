@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { cache } from "react";
 
 import { db } from "@/db";
 import { member, organization } from "@/db/schema";
@@ -9,7 +10,7 @@ import type { WorkspaceRole } from "@/lib/auth/permissions";
 import { findDefaultWorkspaceId } from "@/lib/auth/workspace-store";
 
 /** The signed-in user and the workspace they are working in. Redirects to the login page otherwise. */
-export async function requireWorkspaceSession() {
+export const requireWorkspaceSession = cache(async () => {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) redirect("/");
 
@@ -29,4 +30,4 @@ export async function requireWorkspaceSession() {
     user: session.user,
     workspace: { id: row.id, name: row.name, role: row.role as WorkspaceRole },
   };
-}
+});

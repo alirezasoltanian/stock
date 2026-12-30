@@ -34,7 +34,7 @@ function TooltipContent({
       align={align}
       alignOffset={alignOffset}
       className={cn(
-        "z-50 hidden data-open:inline-flex data-ending-style:inline-flex w-fit max-w-xs items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-xs text-background has-data-[slot=kbd]:pe-1.5 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm transition-opacity duration-100 ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-50 data-instant:data-open:transition-none data-instant:data-starting-style:opacity-100 motion-reduce:transition-none",
+        "z-50 hidden data-open:inline-flex data-ending-style:inline-flex w-fit max-w-xs items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-start text-xs leading-relaxed font-normal whitespace-normal text-background has-data-[slot=kbd]:pe-1.5 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm transition-opacity duration-100 ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-50 data-instant:data-open:transition-none data-instant:data-starting-style:opacity-100 motion-reduce:transition-none",
         className
       )}
       {...props}

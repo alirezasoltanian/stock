@@ -1,4 +1,5 @@
-import { RSI, SMA } from "trading-signals";
+import { advanceTrigger, type TriggerState, type TriggerRule } from "./trigger";
+import { calculate } from "./indicators";
 import { scenario, type Scenario, type Series } from "./contracts";
 
 export type Status = "warming" | "waiting" | "active" | "outside" | "invalidated";
@@ -12,39 +13,55 @@ export function replay(data: Series, input: Scenario) {
     data.basis !== rule.basis
   )
     throw new Error("سری با قانون سازگار نیست");
-  const level = rule.line.anchor.price;
-  const { unit, value } = rule.distance;
-  const cap =
-    unit === "rial" ? level + value : Number((BigInt(level) * BigInt(10000 + Math.round(value * 100))) / 10000n);
-  const average = new SMA(10);
-  const momentum = new RSI(14);
-  const volume = new SMA(rule.volumeSessions);
-  let priorVolume: number | null = null;
+  const trigger: TriggerRule = {
+    level: rule.line.anchor.price,
+    direction: "above",
+    distance: rule.distance,
+    volume: true,
+    confirm: 1,
+    reenter: rule.allowReentry,
+    rearm: true,
+  };
+  let state: TriggerState | undefined;
+  const samples = data.bars.map((bar) => ({ ...bar, close: bar[rule.basis] }));
+  const average = calculate(samples, { version: 1, name: "SMA", period: 10 });
+  const momentum = calculate(samples, { version: 1, name: "RSI", period: 14 });
+  const volume = calculate(samples, { version: 1, name: "volumeSMA", period: rule.volumeSessions });
   let status: Status = "warming";
   let triggeredAt: number | null = null;
 
   return data.bars.map((bar, i) => {
     const price = bar[rule.basis];
-    const sma = average.add(price);
-    const rsi = momentum.add(price);
-    const volumeMean = priorVolume;
-    priorVolume = volume.add(bar.volume);
+    const sma = average[i].values?.value ?? null;
+    const rsi = momentum[i].values?.value ?? null;
+    const volumeMean = volume[i - 1]?.values?.value ?? null;
     const previous = data.bars[i - 1];
     const ready = volumeMean !== null && previous && previous.time >= rule.line.anchor.time;
-    const crossed = !!ready && previous[rule.basis] <= level && price > level;
-    const fired = crossed && volumeMean !== null && bar.volume > volumeMean;
-    if (fired) {
-      triggeredAt = bar.time;
-      status = price <= cap ? "active" : "outside";
-    } else if (status === "active" || status === "outside") {
-      if (price <= level) status = "invalidated";
-      else if (price > cap) status = "outside";
-      else if (rule.allowReentry) status = "active";
-    } else if (status === "warming" && ready) status = "waiting";
+    const result = advanceTrigger(
+      trigger,
+      {
+        date: new Date(bar.time).toISOString(),
+        price,
+        high: bar.high,
+        low: bar.low,
+        volumeRatio: volumeMean ? bar.volume / volumeMean : null,
+      },
+      ready ? state : undefined,
+    );
+    state = result.state;
+    const { crossed, fired, cap } = result;
+    if (fired) triggeredAt = bar.time;
+    status = !ready
+      ? "warming"
+      : state.pattern === "invalidated"
+        ? "invalidated"
+        : state.entry === "active" || state.entry === "outside"
+          ? state.entry
+          : "waiting";
     return {
       bar,
       observedAt: bar.time,
-      calculationVersion: 1,
+      calculationVersion: 2,
       sma,
       rsi,
       volumeMean,

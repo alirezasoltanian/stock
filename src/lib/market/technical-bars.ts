@@ -69,7 +69,9 @@ export function parseBars(raw: string, now: Date) {
       factor: null,
     };
     if (!bar.price || !bar.low || bar.low > Math.min(bar.open, bar.last) || bar.high < Math.max(bar.open, bar.last))
-      throw new Error("Invalid OHLC");
+      throw new Error(
+        `Invalid OHLC on ${date}: open=${bar.open}, high=${bar.high}, low=${bar.low}, close=${bar.price}, last=${bar.last}`,
+      );
     if (byDate.has(date) && JSON.stringify(byDate.get(date)) !== JSON.stringify(bar))
       throw new Error("Conflicting session");
     byDate.set(date, bar);
@@ -123,13 +125,13 @@ export function reconcile(bars: MarketBar[], events: Factor[]) {
 }
 
 // Ex-date prices are already on the new scale. Only rebase earlier sessions.
-export function adjustedBars(bars: MarketBar[]) {
+export function adjustedBars(bars: MarketBar[], roundToRial = true) {
   let scale = 1;
   return bars
     .toReversed()
     .map((b) => {
       if (!b.final || b.quality !== "valid") throw new Error("Unverified adjustment");
-      const price = (n: number) => Math.round(n * scale);
+      const price = (n: number) => roundToRial ? Math.round(n * scale) : n * scale;
       const adjusted = {
         ...b,
         open: price(b.open),

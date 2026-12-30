@@ -24,4 +24,5 @@ export const marketBarSync = pgTable("market_bar_sync", {
   issue: text("issue"),
   lastDay: date("last_day"),
   complete: boolean("complete").notNull().default(false),
+  evaluationPending: boolean("evaluation_pending").notNull().default(false),
 });

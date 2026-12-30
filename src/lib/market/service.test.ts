@@ -5,7 +5,7 @@ import { feeRate, fxDaily, indexDaily, instrument, priceDaily } from "@/db/schem
 import { createTestDb } from "@/test/db";
 
 import type { MarketSources } from "./sources";
-import { backfillHistory, ensureInstrument, performanceHistory, refreshQuotes, syncIndex, syncUsdt } from "./service";
+import { backfillHistory, backfillUsdtHistory, ensureInstrument, ensureUsdtHistory, performanceHistory, refreshQuotes, syncIndex, syncUsdt } from "./service";
 import type { DailyPrice } from "./tsetmc-parse";
 
 const FOLAD = "46348559193224090";
@@ -33,7 +33,13 @@ const quote = (tradeDate: string, closeRial: bigint, yesterdayRial: bigint): Dai
   yesterdayRial,
 });
 
-function fakeSources(overrides: { quote?: () => Promise<DailyPrice>; history?: () => Promise<DailyPrice[]> } = {}) {
+function fakeSources(
+  overrides: {
+    quote?: () => Promise<DailyPrice>;
+    history?: () => Promise<DailyPrice[]>;
+    usdtHistory?: (insCode: string, fromIso?: string) => Promise<DailyPrice[]>;
+  } = {},
+) {
   let quoteCalls = 0;
   const sources = {
     tsetmc: {
@@ -47,7 +53,10 @@ function fakeSources(overrides: { quote?: () => Promise<DailyPrice>; history?: (
         { tradeDate: "2026-11-11", value: "8427303.9" },
       ],
     },
-    nobitex: { usdtRial: async () => 2_701_540n },
+    nobitex: {
+      usdtRial: async () => 2_701_540n,
+      ...(overrides.usdtHistory ? { history: overrides.usdtHistory } : {}),
+    },
   } as unknown as MarketSources;
   return { sources, calls: () => quoteCalls };
 }
@@ -128,6 +137,64 @@ describe("history and benchmarks", () => {
     expect(await ctx.db.select({ d: fxDaily.rateDate, r: fxDaily.rateRial }).from(fxDaily)).toEqual([
       { d: "2026-11-13", r: 2_701_540n },
     ]);
+  });
+
+  it("backfills missing historical USDT closes without overwriting live rows or writing today", async () => {
+    await ctx.db.insert(fxDaily).values({
+      pair: "USDT_IRR",
+      rateDate: "2026-11-11",
+      rateRial: 2_750_000n,
+      source: "nobitex",
+      fetchedAt: new Date("2026-11-11T17:30:00Z"),
+    });
+    const { sources } = fakeSources({
+      usdtHistory: async (insCode) => {
+        expect(insCode).toBe("crypto:USDT");
+        return [
+          quote("2026-11-13", 2_800_000n, 2_790_000n),
+          quote("2026-11-12", 2_720_000n, 2_700_000n),
+          quote("2026-11-11", 2_600_000n, 2_550_000n),
+          quote("2026-11-10", 2_500_000n, 2_480_000n),
+          quote("2026-11-09", 2_480_000n, 2_450_000n),
+        ];
+      },
+    });
+
+    const inserted = await backfillUsdtHistory(ctx.db, sources, "2026-11-10", new Date("2026-11-13T09:00:00Z"));
+    expect(inserted).toBe(2);
+    const rows = (await ctx.db.select({ d: fxDaily.rateDate, r: fxDaily.rateRial }).from(fxDaily)).toSorted((a, b) =>
+      a.d.localeCompare(b.d),
+    );
+    expect(rows).toEqual([
+      { d: "2026-11-10", r: 2_500_000n },
+      { d: "2026-11-11", r: 2_750_000n },
+      { d: "2026-11-12", r: 2_720_000n },
+    ]);
+  });
+
+  it("deduplicates concurrent ensureUsdtHistory calls and skips Nobitex once covered", async () => {
+    let calls = 0;
+    const { sources } = fakeSources({
+      usdtHistory: async () => {
+        calls++;
+        return [
+          quote("2026-11-11", 2_600_000n, 2_500_000n),
+          quote("2026-11-10", 2_500_000n, 2_450_000n),
+        ];
+      },
+    });
+    await syncIndex(ctx.db, sources);
+    const now = new Date("2026-11-13T09:00:00Z");
+
+    await Promise.all([
+      ensureUsdtHistory(ctx.db, sources, "2026-11-10", now),
+      ensureUsdtHistory(ctx.db, sources, "2026-11-10", now),
+    ]);
+    expect(calls).toBe(1);
+
+    // Once baseline and all TEDPIX sessions are covered, subsequent checks do not call Nobitex again.
+    expect(await ensureUsdtHistory(ctx.db, sources, "2026-11-10", new Date("2026-11-13T12:00:00Z"))).toBe(0);
+    expect(calls).toBe(1);
   });
 
   it("stores IRENEX instruments and seeds IRENEX commodity ETF fee rates", async () => {

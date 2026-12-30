@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 
 import { fxDaily, indexDaily, instrument, priceDaily } from "@/db/schema";
 import type { Db } from "@/db/types";
@@ -70,40 +70,40 @@ const toQuote = (row: typeof priceDaily.$inferSelect, stale: boolean): Quote => 
  * when it fails, returns the last stored price marked stale.
  */
 export async function refreshQuotes(db: Db, sources: MarketSources, insCodes: string[], now = new Date()) {
-  const results: Quote[] = [];
+  const uniqueCodes = [...new Set(insCodes)];
+  const settled = await Promise.all(
+    uniqueCodes.map(async (insCode): Promise<Quote | null> => {
+      const stored = await latestStored(db, insCode);
+      if (stored && now.getTime() - stored.fetchedAt.getTime() < QUOTE_MAX_AGE_MS) {
+        return toQuote(stored, false);
+      }
 
-  for (const insCode of insCodes) {
-    const stored = await latestStored(db, insCode);
-    if (stored && now.getTime() - stored.fetchedAt.getTime() < QUOTE_MAX_AGE_MS) {
-      results.push(toQuote(stored, false));
-      continue;
-    }
-
-    try {
-      const crypto = isCryptoInsCode(insCode);
-      const fresh = crypto
-        ? sources.nobitex?.quote
-          ? await sources.nobitex.quote(insCode)
-          : (() => {
-              throw new Error("Nobitex quote source not configured");
-            })()
-        : await sources.tsetmc.quote(insCode);
-      const previous = await latestStored(db, insCode, fresh.tradeDate);
-      // Crypto trades 24/7 with no TSETMC corporate actions/splits, so yesterday's rolling 24h open need not match a prior close.
-      const verified = crypto || !previous || previous.closeRial === fresh.yesterdayRial ? 1 : 0;
-      const values = { insCode, ...fresh, verified, fetchedAt: now };
-      const [row] = await db
-        .insert(priceDaily)
-        .values(values)
-        .onConflictDoUpdate({ target: [priceDaily.insCode, priceDaily.tradeDate], set: values })
-        .returning();
-      results.push(toQuote(row, false));
-    } catch (error) {
-      console.warn(`[market] quote for ${insCode} failed:`, (error as Error).message);
-      if (stored) results.push(toQuote(stored, true));
-    }
-  }
-  return results;
+      try {
+        const crypto = isCryptoInsCode(insCode);
+        const fresh = crypto
+          ? sources.nobitex?.quote
+            ? await sources.nobitex.quote(insCode)
+            : (() => {
+                throw new Error("Nobitex quote source not configured");
+              })()
+          : await sources.tsetmc.quote(insCode);
+        const previous = await latestStored(db, insCode, fresh.tradeDate);
+        // Crypto trades 24/7 with no TSETMC corporate actions/splits, so yesterday's rolling 24h open need not match a prior close.
+        const verified = crypto || !previous || previous.closeRial === fresh.yesterdayRial ? 1 : 0;
+        const values = { insCode, ...fresh, verified, fetchedAt: now };
+        const [row] = await db
+          .insert(priceDaily)
+          .values(values)
+          .onConflictDoUpdate({ target: [priceDaily.insCode, priceDaily.tradeDate], set: values })
+          .returning();
+        return toQuote(row, false);
+      } catch (error) {
+        console.warn(`[market] quote for ${insCode} failed:`, (error as Error).message);
+        return stored ? toQuote(stored, true) : null;
+      }
+    }),
+  );
+  return settled.filter((quote): quote is Quote => quote !== null);
 }
 
 /** Stores official daily closes on or after `fromIso`. Returns the number of days written. */
@@ -161,6 +161,40 @@ export async function syncUsdt(db: Db, sources: MarketSources, now = new Date())
   return rateRial;
 }
 
+type UsdtBackfillResult = { matched: number; inserted: number };
+
+async function runUsdtBackfill(db: Db, sources: MarketSources, fromIso: string, now: Date): Promise<UsdtBackfillResult> {
+  if (!sources.nobitex.history) return { matched: 0, inserted: 0 };
+  const today = tehranDate(now);
+  const rawDays = await sources.nobitex.history("crypto:USDT", fromIso);
+  const days = rawDays.filter((day) => day.tradeDate >= fromIso && day.tradeDate < today && day.closeRial > 0n);
+  if (!days.some((day) => day.tradeDate === fromIso)) {
+    // History is newest first; keep the last close before `fromIso` so the benchmark has a baseline on `fromIso`.
+    const prior = rawDays.find((day) => day.tradeDate < fromIso && day.closeRial > 0n);
+    if (prior) days.push(prior);
+  }
+  if (days.length === 0) return { matched: 0, inserted: 0 };
+  const inserted = await db
+    .insert(fxDaily)
+    .values(
+      days.map((day) => ({
+        pair: "USDT_IRR",
+        rateDate: day.tradeDate,
+        rateRial: day.closeRial,
+        source: "nobitex",
+        fetchedAt: now,
+      })),
+    )
+    .onConflictDoNothing({ target: [fxDaily.pair, fxDaily.rateDate] })
+    .returning({ rateDate: fxDaily.rateDate });
+  return { matched: days.length, inserted: inserted.length };
+}
+
+/** Backfills missing daily USDT/IRR closes before today from Nobitex UDF history without overwriting live rows. */
+export async function backfillUsdtHistory(db: Db, sources: MarketSources, fromIso: string, now = new Date()) {
+  return (await runUsdtBackfill(db, sources, fromIso, now)).inserted;
+}
+
 /** Stored daily closes for a set of instruments from a date on. */
 export async function storedHistory(db: Db, insCodes: string[], fromIso: string) {
   if (insCodes.length === 0) return [];
@@ -174,7 +208,57 @@ export async function storedHistory(db: Db, insCodes: string[], fromIso: string)
 // A suspended instrument can legitimately have gaps. Share concurrent dashboard
 // requests and avoid downloading the entire exchange history on every render.
 type HistoryCheck = { until: number; work: Promise<number> };
+type UsdtHistoryCheck = { until: number; work: Promise<UsdtBackfillResult> };
 const historyChecks = new WeakMap<Db, Map<string, HistoryCheck>>();
+const usdtHistoryChecks = new WeakMap<Db, Map<string, UsdtHistoryCheck>>();
+
+/**
+ * Ensures `fx_daily` has a baseline on or before `since` and covers TEDPIX sessions before today.
+ * Shares concurrent dashboard requests and caches checks for an hour to avoid redundant UDF calls.
+ */
+export async function ensureUsdtHistory(db: Db, sources: MarketSources, since: string, now = new Date()) {
+  if (!sources.nobitex.history) return 0;
+  const today = tehranDate(now);
+  if (since >= today) return 0;
+
+  const [baseFx, stored, sessions] = await Promise.all([
+    db
+      .select({ rateDate: fxDaily.rateDate })
+      .from(fxDaily)
+      .where(and(eq(fxDaily.pair, "USDT_IRR"), lte(fxDaily.rateDate, since)))
+      .orderBy(desc(fxDaily.rateDate))
+      .limit(1),
+    db
+      .select({ rateDate: fxDaily.rateDate })
+      .from(fxDaily)
+      .where(and(eq(fxDaily.pair, "USDT_IRR"), gte(fxDaily.rateDate, since), lt(fxDaily.rateDate, today))),
+    db
+      .select({ date: indexDaily.tradeDate })
+      .from(indexDaily)
+      .where(and(eq(indexDaily.indexCode, TEDPIX_INS_CODE), gte(indexDaily.tradeDate, since), lt(indexDaily.tradeDate, today))),
+  ]);
+
+  const covered = new Set(stored.map((row) => row.rateDate));
+  if (baseFx.length > 0 && sessions.every((day) => covered.has(day.date))) return 0;
+
+  const checks = usdtHistoryChecks.get(db) ?? new Map<string, UsdtHistoryCheck>();
+  usdtHistoryChecks.set(db, checks);
+  for (const [key, check] of checks) if (check.until <= now.getTime()) checks.delete(key);
+
+  let check = checks.get(since);
+  if (!check) {
+    check = { until: now.getTime() + 3_600_000, work: runUsdtBackfill(db, sources, since, now) };
+    checks.set(since, check);
+  }
+  try {
+    const { matched, inserted } = await check.work;
+    if (matched === 0) checks.delete(since);
+    return inserted;
+  } catch (error) {
+    checks.delete(since);
+    throw error;
+  }
+}
 
 export async function performanceHistory(db: Db, sources: MarketSources, codes: string[], since: string, now: Date) {
   if (!codes.length) return [];

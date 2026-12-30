@@ -1,43 +1,19 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
+import { Suspense } from "react";
 import { CpuIcon, KeyRoundIcon, PlugIcon, SparklesIcon } from "lucide-react";
 
-import { AiProvidersPanel } from "@/components/settings/ai-providers-panel";
-import { ConnectorsPanel } from "@/components/settings/connectors-panel";
-import { McpServerPanel } from "@/components/settings/mcp-server-panel";
-import { SkillsPanel } from "@/components/settings/skills-panel";
+import {
+  AiProvidersSection,
+  ConnectorsSection,
+  McpServerSection,
+  SettingsPanelBodySkeleton,
+  SkillsSection,
+} from "@/components/settings/settings-sections";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getDefaultAiSummary, listAiProviderProfiles } from "@/lib/ai/providers";
-import { roleCan } from "@/lib/auth/permissions";
-import { workspaceCtx } from "@/lib/auth/workspace-ctx";
-import { listConnectors } from "@/lib/connectors/service";
-import { listMcpAccessTokens } from "@/lib/mcp-server/tokens";
-import { listSkills } from "@/lib/skills/service";
 
 export const metadata: Metadata = { title: "تنظیمات: سرور MCP، مدل‌های چت، کانکتورها و اسکیل‌ها" };
 
-async function resolveMcpEndpointUrl(): Promise<string> {
-  const hdrs = await headers();
-  const host = hdrs.get("x-forwarded-host") ?? hdrs.get("host");
-  const proto = hdrs.get("x-forwarded-proto") ?? (host?.startsWith("localhost") || host?.startsWith("127.0.0.1") ? "http" : "https");
-  if (host) return `${proto}://${host}/api/mcp`;
-  return "/api/mcp";
-}
-
-export default async function SettingsPage() {
-  const { ctx, workspace } = await workspaceCtx({ skill: ["read"], connector: ["read"] });
-  const canEditSkills = roleCan(workspace.role, { skill: ["write"] });
-  const canEditConnectors = roleCan(workspace.role, { connector: ["write"] });
-
-  const [skills, connectors, mcpTokens, aiProfiles, endpointUrl] = await Promise.all([
-    listSkills(ctx),
-    listConnectors(ctx),
-    listMcpAccessTokens(ctx),
-    listAiProviderProfiles(ctx),
-    resolveMcpEndpointUrl(),
-  ]);
-  const defaultAi = getDefaultAiSummary();
-
+export default function SettingsPage() {
   return (
     <>
       <div>
@@ -57,7 +33,9 @@ export default async function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <McpServerPanel endpointUrl={endpointUrl} tokens={mcpTokens} editable={canEditConnectors} />
+          <Suspense fallback={<SettingsPanelBodySkeleton />}>
+            <McpServerSection />
+          </Suspense>
         </CardContent>
       </Card>
 
@@ -71,7 +49,9 @@ export default async function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <AiProvidersPanel defaultAi={defaultAi} profiles={aiProfiles} editable={canEditConnectors} />
+          <Suspense fallback={<SettingsPanelBodySkeleton />}>
+            <AiProvidersSection />
+          </Suspense>
         </CardContent>
       </Card>
 
@@ -85,7 +65,9 @@ export default async function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <ConnectorsPanel connectors={connectors} editable={canEditConnectors} />
+          <Suspense fallback={<SettingsPanelBodySkeleton />}>
+            <ConnectorsSection />
+          </Suspense>
         </CardContent>
       </Card>
 
@@ -99,7 +81,9 @@ export default async function SettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <SkillsPanel skills={skills} editable={canEditSkills} />
+          <Suspense fallback={<SettingsPanelBodySkeleton />}>
+            <SkillsSection />
+          </Suspense>
         </CardContent>
       </Card>
     </>

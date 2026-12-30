@@ -53,7 +53,7 @@ export async function syncBars(db: Db, code: string, now = new Date(), source = 
         : final.some((b) => b.quality === "gap")
           ? "شکاف بدون ضریب معتبر در سابقه"
           : null;
-    const [done] = await db.update(marketBarSync).set({ complete: true, lastDay, issue }).where(current).returning();
+    const [done] = await db.update(marketBarSync).set({ complete: true, lastDay, issue, evaluationPending:true }).where(current).returning();
     if (!done) throw new Error("Superseded sync");
     return final;
   } catch (error) {

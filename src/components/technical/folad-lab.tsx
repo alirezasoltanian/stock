@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { registerWatch } from "@/app/(app)/technical/actions";
+import { ScenarioFields } from "./scenario-fields";
+import { useActionState, useCallback, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { scenario, type Scenario } from "@/lib/technical/contracts";
+import { type Scenario } from "@/lib/technical/contracts";
 import { example, folad } from "@/lib/technical/folad";
 import { replay } from "@/lib/technical/replay";
 import { PriceChart, type Engine } from "./price-chart";
@@ -17,7 +19,6 @@ const labels = {
 };
 const fmt = (n: number | null) => n?.toLocaleString("fa-IR", { maximumFractionDigits: 2 }) ?? "—";
 const date = (time: number) => new Date(time).toLocaleDateString("fa-IR", { timeZone: "Asia/Tehran" });
-const key = "technical:folad:demo:v1";
 
 export function FoladLab() {
   const [engine, setEngine] = useState<Engine>("KLineChart");
@@ -36,19 +37,7 @@ export function FoladLab() {
     }));
     setNotice("قانون روی تاریخچه بازپخش شد");
   }, []);
-  function save(restore: boolean) {
-    try {
-      if (restore) {
-        const saved = scenario.parse(JSON.parse(localStorage.getItem(key) ?? "null"));
-        if (saved.insCode !== folad.insCode || saved.basis !== folad.basis || saved.distance.unit !== "percent")
-          throw new Error();
-        setRule(saved);
-      } else localStorage.setItem(key, JSON.stringify(rule));
-      setNotice(restore ? "خط و قانون بازیابی شدند" : "قانون نمونه در این مرورگر ذخیره شد");
-    } catch {
-      setNotice("ذخیره یا بازیابی قانون ممکن نیست");
-    }
-  }
+  const [message, action, pending] = useActionState(registerWatch, "");
   return (
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_19rem]">
       <section className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 sm:p-4">
@@ -165,12 +154,6 @@ export function FoladLab() {
           </Button>
         </form>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => save(false)}>
-            ذخیره در مرورگر
-          </Button>
-          <Button variant="outline" onClick={() => save(true)}>
-            بازیابی
-          </Button>
           <Button
             variant="ghost"
             onClick={() => {
@@ -182,6 +165,26 @@ export function FoladLab() {
             بازنشانی نمونه
           </Button>
         </div>
+        <form action={action} className="space-y-2 text-sm">
+          <p>
+            پایش از جلسهٔ بعد با پایانی خام فولاد، شکست بالای {fmt(level)} ریال، فاصلهٔ {fmt(rule.distance.value)}٪ و
+            حجم بیشتر از میانگین ۲۰ جلسهٔ قبل. بازگشت و شکست مجدد مجاز است.
+          </p>
+          <input type="hidden" name="basis" value="raw-close" />
+          <input type="hidden" name="symbol" value="فولاد" />
+          <input type="hidden" name="percent" value="0" />
+          <input type="hidden" name="thesis" value="شکست مقاومت فولاد" />
+          <input type="hidden" name="breakout" value={level} />
+          <input type="hidden" name="distance" value={rule.distance.value} />
+          <input type="hidden" name="volume" value="1" />
+          <input type="hidden" name="rearm" value="1" />
+          <input type="hidden" name="reenter" value="1" />
+          <ScenarioFields options={[]} folad />
+          <Button type="submit" disabled={pending}>
+            ثبت پایش شکست فولاد
+          </Button>
+          <output>{message}</output>
+        </form>
         <output className="text-xs text-muted-foreground">{notice}</output>
       </aside>
     </div>

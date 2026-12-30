@@ -1,7 +1,8 @@
 import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { supportSchedule } from "./schedule";
-import { supportRun } from "@/db/schema";
-import { syncBars } from "@/lib/market/bar-service";
+import { triggerBand } from "./trigger";
+import { supportRun, watchJournal, marketBarSync } from "@/db/schema";
+import { syncBars, revisions } from "@/lib/market/bar-service";
 import type { MarketBar } from "@/lib/market/technical-bars";
 import { baleLink, instrument, member, supportEvent, supportWatch } from "@/db/schema";
 import type { Db } from "@/db/types";
@@ -9,13 +10,37 @@ import type { WorkspaceCtx } from "@/lib/portfolio/service";
 import { tehranDate } from "@/lib/dates";
 import { ledgerEntry } from "@/db/schema";
 import type { BaleClient } from "@/lib/bale/client";
-import { indicators, step, summary, type Snapshot, type Session, type WatchRule } from "./support";
+import { indicators, advanceWatch, summary, type Snapshot, type Session, type WatchRule } from "./support";
 
+export async function cancelQueued(db: Db, ids: string[]) {
+  if (!ids.length) return;
+  await db
+    .update(supportEvent)
+    .set({ status: "cancelled", due: null })
+    .where(and(inArray(supportEvent.watchId, ids), eq(supportEvent.status, "queued")));
+}
+
+const delivery: Record<string, string> = {
+  sent: "ارسال با رسید",
+  web: "فقط وب",
+  queued: "در صف ارسال",
+  failed: "ارسال ناموفق",
+  unknown: "نتیجهٔ تحویل نامعلوم",
+  unlinked: "بدون اتصال یا دسترسی",
+  cancelled: "لغو شده",
+  sending: "در حال ارسال",
+};
 export async function readWatches(ctx: WorkspaceCtx) {
   if (!ctx.userId) return [];
   const items = await ctx.db
     .select({
       id: supportWatch.id,
+      family: supportWatch.family,
+      revision: supportWatch.revision,
+      changeNote: supportWatch.changeNote,
+      validUntil: supportWatch.validUntil,
+      lifecycle: supportWatch.lifecycle,
+      start: supportWatch.start,
       symbol: instrument.symbol,
       rule: supportWatch.rule,
       latest: supportWatch.latest,
@@ -47,7 +72,54 @@ export async function readWatches(ctx: WorkspaceCtx) {
       ),
     )
     .orderBy(desc(supportEvent.day), desc(supportEvent.revision));
-  return items.map((i) => ({ ...i, events: events.filter((e) => e.watchId === i.id).slice(0, 5) }));
+  const notes = await ctx.db
+    .select()
+    .from(watchJournal)
+    .where(
+      inArray(
+        watchJournal.watchId,
+        items.map((i) => i.id),
+      ),
+    )
+    .orderBy(desc(watchJournal.revision));
+  const [link] = await ctx.db
+    .select({ id: baleLink.id })
+    .from(baleLink)
+    .where(and(eq(baleLink.organizationId, ctx.organizationId), eq(baleLink.userId, ctx.userId)));
+  return items.map((i) => {
+    const t = i.latest?.trigger;
+    const rule = i.rule.trigger;
+    const band = rule && t ? triggerBand(rule,t.scale) : null;
+    const recent = events.filter((e) => e.watchId === i.id);
+    const last = recent.find((e) => e.status !== "superseded");
+    const journal = notes
+      .filter((n) => n.watchId === i.id)
+      .map((n) => ({
+        ...n,
+        superseded: !!n.eventId && recent.some((e) => e.id === n.eventId && e.status === "superseded"),
+      }));
+    const explanation = [
+      i.lifecycle === "active"
+        ? ""
+        : { paused: "پایش متوقف شده", expired: "اعتبار تمام شده", archived: "نسخه بایگانی شده" }[i.lifecycle],
+      i.issue,
+      i.latest ? summary(i.latest, i.rule) : "هنوز داده‌ای بررسی نشده",
+      band && rule && t
+        ? `سطح فعلی ${band.level}، مرز فاصلهٔ مجاز ${band.cap} ریال · تأیید ${t.count} از ${rule.confirm} جلسه` +
+          (t.confirmedAt ? " · تأیید در " + t.confirmedAt : "") +
+          (rule.ttl && t.pattern === "confirmed" ? " · جلسات باقی‌مانده با احتساب جلسهٔ فعلی " + (rule.ttl - t.age) : "") +
+          (!rule.reenter && t.entry === "outside" ? " · بازگشت به محدوده مجاز نیست" : "")
+        : "",
+      i.latest && !i.latest.changes.length ? "آخرین جلسه تغییر قابل اعلان نداشت." : "",
+      !link ? "حساب بله متصل نیست." : "",
+      last
+        ? "آخرین رویداد " + last.day + " · " + (delivery[last.status] ?? last.status)
+        : "از شروع این نسخه رویدادی ثبت نشده.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return { ...i, explanation, journal, events: recent.slice(0, 5) };
+  });
 }
 
 // Normalize prices to one continuous scale for RSI. No future factor enters an earlier signal.
@@ -68,23 +140,10 @@ export function evaluateAdjusted(rule: WatchRule, rows: ReturnType<typeof adjust
   const levels = (index: number) => rule.supports.map((p) => Math.round((p * rows[index].scale) / rows[base].scale));
   const events: Snapshot[] = [];
   let latest: Snapshot | null = null;
-  let previous: Snapshot["states"] | undefined;
   for (let i = base; i < rows.length; i++) {
     const supports = levels(i);
     if (supports.some((p) => !Number.isSafeInteger(p) || p <= 0)) return null;
-    const { price, date, volumeRatio, rsi, historyStart, samples, rsiDelta } = rows[i];
-    latest = {
-      price,
-      date,
-      volumeRatio,
-      rsi,
-      historyStart,
-      samples,
-      rsiDelta,
-      levels: supports,
-      ...step({ ...rule, supports }, price, previous),
-    };
-    previous = latest.states;
+    latest = advanceWatch(rule, { ...rows[i], scale: rows[i].scale / rows[base].scale }, latest ?? undefined);
     if (latest.changes.length) events.push(latest);
   }
   return latest ? { events, latest } : null;
@@ -108,7 +167,11 @@ async function reconcileEvents(db: Db, watchId: string, expected: Map<string, st
     )
       continue;
     const exposed = history.some((e) => e.day === day && (e.sent || e.attemptId));
-    if (old) await db.update(supportEvent).set({ status: "superseded", due: null }).where(eq(supportEvent.id, old.id));
+    if (old)
+      await db
+        .update(supportEvent)
+        .set({ status: "superseded", due: null, analysisDue: null, analysisToken: null })
+        .where(eq(supportEvent.id, old.id));
     const cancelled = !payload && !exposed;
     const message = (exposed ? "اصلاحیه · " : "") + (payload ?? "هشدار " + day + " پس از اصلاح داده لغو شد.");
     await db.insert(supportEvent).values({
@@ -118,6 +181,7 @@ async function reconcileEvents(db: Db, watchId: string, expected: Map<string, st
       message,
       replaces: old?.id,
       revision: (old?.revision ?? 0) + 1,
+      analysisDue: cancelled ? null : now,
       status: cancelled ? "cancelled" : notify ? "queued" : "web",
       due: notify && !cancelled ? now : null,
     });
@@ -144,7 +208,14 @@ async function claimSlot(db: Db, code: string, slot: Date, now: Date) {
 }
 
 type Load = (code: string) => Promise<Session[]>;
-export async function scanWatches(db: Db, load?: Load, now = new Date(), notify = true, scheduled = false) {
+export async function scanWatches(
+  db: Db,
+  load?: Load,
+  now = new Date(),
+  notify = true,
+  scheduled = false,
+  pendingOnly = false,
+) {
   const today = tehranDate(now);
   const { last: slot } = supportSchedule(now);
   if (scheduled)
@@ -152,11 +223,31 @@ export async function scanWatches(db: Db, load?: Load, now = new Date(), notify 
       .insert(supportRun)
       .values({ code: "worker", slot, completed: now })
       .onConflictDoUpdate({ target: supportRun.code, set: { slot, completed: now } });
-  const subscriptions = await db.selectDistinct({ code: supportWatch.insCode }).from(supportWatch);
+  await db.transaction(async (tx) => {
+    const expired = await tx
+      .update(supportWatch)
+      .set({ lifecycle: "expired" })
+      .where(
+        and(inArray(supportWatch.lifecycle, ["paused", "active"]), sql`${supportWatch.validUntil} < ${today}::date`),
+      )
+      .returning({ id: supportWatch.id });
+    await cancelQueued(
+      tx,
+      expired.map((w) => w.id),
+    );
+  });
+  const active = eq(supportWatch.lifecycle, "active");
+  const subscriptions = await db.selectDistinct({ code: supportWatch.insCode }).from(supportWatch).where(active);
   const watched = new Set(subscriptions.map((s) => s.code));
-  const holdings = await db.selectDistinct({ code: ledgerEntry.insCode }).from(ledgerEntry);
-  const codes = new Set([...watched, ...holdings.map((h) => h.code)]);
+  const holdings = pendingOnly ? [] : await db.selectDistinct({ code: ledgerEntry.insCode }).from(ledgerEntry);
   // Skip settled symbols in one read. The conditional upsert still fences concurrent workers.
+  const pending = pendingOnly
+    ? await db
+        .select()
+        .from(marketBarSync)
+        .where(and(eq(marketBarSync.complete, true), eq(marketBarSync.evaluationPending, true)))
+    : [];
+  const codes = new Set(pendingOnly ? pending.map((p) => p.insCode) : [...watched, ...holdings.map((h) => h.code)]);
   const settled = scheduled
     ? await db
         .select({ code: supportRun.code })
@@ -176,8 +267,18 @@ export async function scanWatches(db: Db, load?: Load, now = new Date(), notify 
     if (scheduled && !run) continue;
     let success = false;
     try {
-      const stored = load ? null : await syncBars(db, code, now);
+      const source = pending.find((p) => p.insCode === code);
+      const stored = load
+        ? null
+        : source
+          ? (await revisions(db, code)).map((r) => r.data).filter((b) => b.final)
+          : await syncBars(db, code, now);
       if (!watched.has(code)) {
+        if (stored)
+          await db
+            .update(marketBarSync)
+            .set({ evaluationPending: false })
+            .where(and(eq(marketBarSync.insCode, code), eq(marketBarSync.checkedAt, source?.checkedAt ?? now)));
         success = true;
         continue;
       }
@@ -190,12 +291,31 @@ export async function scanWatches(db: Db, load?: Load, now = new Date(), notify 
       const gap = rows.findLastIndex((r, i) => i > 0 && r.yesterday !== rows[i - 1].price);
       const bars = indicators(rows.slice(Math.max(0, gap)));
       success = await db.transaction(async (tx) => {
+        if (stored) {
+          const [synced] = await tx
+            .update(marketBarSync)
+            .set({ evaluationPending: false })
+            .where(
+              and(
+                eq(marketBarSync.insCode, code),
+                eq(marketBarSync.complete, true),
+                pendingOnly ? eq(marketBarSync.evaluationPending, true) : undefined,
+                eq(marketBarSync.checkedAt, source?.checkedAt ?? now),
+              ),
+            )
+            .returning();
+          if (!synced) return false;
+        }
         let ok = true;
         if (run) {
-          const [active] = await tx.select().from(supportRun).where(eq(supportRun.code, code)).for("update");
-          if (+active.slot !== +slot || active.attempts !== run.attempts) return false;
+          const [claimedRun] = await tx.select().from(supportRun).where(eq(supportRun.code, code)).for("update");
+          if (+claimedRun.slot !== +slot || claimedRun.attempts !== run.attempts) return false;
         }
-        const watches = await tx.select().from(supportWatch).where(eq(supportWatch.insCode, code)).for("update");
+        const watches = await tx
+          .select()
+          .from(supportWatch)
+          .where(and(active, eq(supportWatch.insCode, code)))
+          .for("update");
         for (const w of watches) {
           if (w.checkedAt && w.checkedAt > now) continue;
           const filter = eq(supportWatch.id, w.id);
@@ -227,9 +347,9 @@ export async function scanWatches(db: Db, load?: Load, now = new Date(), notify 
               );
               continue;
             }
-            latest = { ...bars[base], ...step(w.rule, bars[base].price) };
+            latest = advanceWatch(w.rule, bars[base]);
             for (const b of bars.slice(base + 1)) {
-              latest = { ...b, ...step(w.rule, b.price, latest.states) };
+              latest = advanceWatch(w.rule, b, latest);
               if (latest.changes.length) events.set(b.date, summary(latest, w.rule));
             }
           }
@@ -254,6 +374,7 @@ export async function scanWatches(db: Db, load?: Load, now = new Date(), notify 
         .set({ issue: "خطای دریافت یا پردازش داده", suspended: true, checkedAt: now })
         .where(
           and(
+            active,
             eq(supportWatch.insCode, code),
             sql`(${supportWatch.checkedAt} is null or ${supportWatch.checkedAt} <= ${now.toISOString()}::timestamptz)`,
           ),
@@ -278,7 +399,12 @@ export async function dispatchWatches(db: Db, bale: Pick<BaleClient, "sendMessag
     .update(supportEvent)
     .set({ status: "unknown", due: null })
     .where(and(eq(supportEvent.status, "sending"), lte(supportEvent.due, clock())));
-  const eligible = and(eq(supportWatch.checkedAt, supportWatch.succeededAt), eq(supportWatch.suspended, false));
+  const eligible = and(
+    eq(supportWatch.lifecycle, "active"),
+    sql`(${supportWatch.validUntil} is null or ${supportWatch.validUntil} >= ${tehranDate(clock())}::date)`,
+    eq(supportWatch.checkedAt, supportWatch.succeededAt),
+    eq(supportWatch.suspended, false),
+  );
   const jobs = await db
     .select({ id: supportEvent.id })
     .from(supportEvent)
@@ -316,7 +442,7 @@ export async function dispatchWatches(db: Db, bale: Pick<BaleClient, "sendMessag
         and(eq(member.id, supportWatch.memberId), eq(member.organizationId, supportWatch.organizationId)),
       )
       .innerJoin(baleLink, and(eq(member.userId, baleLink.userId), eq(member.organizationId, baleLink.organizationId)))
-      .where(and(eq(supportWatch.id, event.watchId), inArray(member.role, ["owner", "editor"])));
+      .where(and(eligible, eq(supportWatch.id, event.watchId), inArray(member.role, ["owner", "editor"])));
 
     if (!target) {
       await db
@@ -329,7 +455,12 @@ export async function dispatchWatches(db: Db, bale: Pick<BaleClient, "sendMessag
     try {
       receipt = await bale.sendMessage({
         chatId: target.chatId,
-        text: "پایش حمایت " + target.symbol + "\n" + event.message,
+        text:
+          "پایش تکنیکال " +
+          target.symbol +
+          (event.day < tehranDate(clock()) ? " · رویداد گذشته " + event.day : "") +
+          "\n" +
+          event.message,
       });
     } catch (error) {
       const unknown =

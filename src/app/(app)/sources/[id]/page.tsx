@@ -5,15 +5,12 @@ import { SourceDetailSection, SourceDetailSkeleton } from "@/components/capital/
 
 export const metadata: Metadata = { title: "جزئیات منبع سرمایه" };
 
-async function ResolvedSourceDetail({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  return <SourceDetailSection sourceId={decodeURIComponent(id)} />;
-}
-
-export default function SourceDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default function SourceDetailPage({ params }: PageProps<"/sources/[id]">) {
   return (
     <Suspense fallback={<SourceDetailSkeleton />}>
-      <ResolvedSourceDetail params={params} />
+      {params.then(({ id }) => (
+        <SourceDetailSection sourceId={decodeURIComponent(id)} />
+      ))}
     </Suspense>
   );
 }

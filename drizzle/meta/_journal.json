@@ -190,6 +190,20 @@
       "when": 1798402800000,
       "tag": "0026_support_reliability",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798489200000,
+      "tag": "0027_scenario_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798575600000,
+      "tag": "0028_watch_proposals",
+      "breakpoints": true
     }
   ]
 }

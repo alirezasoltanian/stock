@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { decisionJournal, instrument, personalRule } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
 import type { MarketSources } from "@/lib/market/sources";
-import { portfolioOverview } from "@/lib/portfolio/overview";
+import { portfolioValuation } from "@/lib/portfolio/overview";
 import { listAccounts, loadEntries, type WorkspaceCtx } from "@/lib/portfolio/service";
 
 import {
@@ -119,7 +119,7 @@ export async function buildPortfolioRuleSnapshot(
   }
 
   const [overview, entries] = await Promise.all([
-    portfolioOverview(ctx, sources, accountIds, now),
+    portfolioValuation(ctx, sources, accountIds, now),
     loadEntries(ctx, accountIds),
   ]);
 

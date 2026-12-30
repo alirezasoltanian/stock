@@ -2,6 +2,7 @@
 import { parseLevels } from "@/lib/technical/levels";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useCallback, useActionState, useState, useTransition } from "react";
+import { ScenarioFields, type RevisionOption } from "./scenario-fields";
 import { PriceChart } from "./price-chart";
 import { previewAdjusted, registerWatch } from "@/app/(app)/technical/actions";
 import { Button } from "@/components/ui/button";
@@ -49,7 +50,7 @@ export function Energy() {
     </section>
   );
 }
-export function WatchForm() {
+export function WatchForm({ options }: { options: RevisionOption[] }) {
   const [adjusted, setAdjusted] = useState(true);
   return (
     <div className="space-y-4">
@@ -61,11 +62,11 @@ export function WatchForm() {
           پایانی خام
         </Button>
       </div>
-      {adjusted ? <AdjustedForm /> : <RawForm />}
+      {adjusted ? <AdjustedForm options={options} /> : <RawForm options={options} />}
     </div>
   );
 }
-function AdjustedForm() {
+function AdjustedForm({ options }: { options: RevisionOption[] }) {
   const [symbol, setSymbol] = useState("انرژی");
   const [data, setData] = useState<Awaited<ReturnType<typeof previewAdjusted>> | { error: string; bars?: never }>();
   const [loading, start] = useTransition();
@@ -120,6 +121,7 @@ function AdjustedForm() {
             {data.symbol} · آخرین جلسهٔ ثبت‌شده {data.day} · {fa(data.price)} ریال
           </strong>
           <LevelsEditor data={data} />
+          <ScenarioFields options={options.filter((o) => o.symbol === data.symbol)} />
           <label htmlFor="adj-distance">
             فاصله از بالا (درصد)
             <Input id="adj-distance" required name="percent" defaultValue="3" />
@@ -129,6 +131,9 @@ function AdjustedForm() {
             <Input id="adj-note" name="thesis" maxLength={300} defaultValue="انتظار اصلاح تا حمایت‌ها" />
           </label>
           <p>بررسی پایانی در ۱۳:۱۵ و ۱۸:۱۵ تهران انجام می‌شود. ثبت اولیه اعلان گذشته نمی‌فرستد.</p>
+          <Button type="submit" variant="outline" name="mode" value="proposal" disabled={pending}>
+            پیشنهاد برای تأیید در وب یا بله
+          </Button>
           <Button type="submit" disabled={pending}>
             تأیید سطح‌ها و ثبت پایش تعدیل‌شده
           </Button>
@@ -142,6 +147,7 @@ type Preview = Extract<Awaited<ReturnType<typeof previewAdjusted>>, { bars: unkn
 function LevelsEditor({ data }: { data?: Preview }) {
   const [rows, setRows] = useState(() => (data?.symbol === "انرژی" ? rule.supports.map(String) : [""]));
   const [active, select] = useState(0);
+  const [margins, setMargins] = useState<string[]>([]);
   const change = useCallback(
     (index: number, value: string) => setRows((old) => old.map((v, i) => (i === index ? value : v))),
     [],
@@ -167,7 +173,7 @@ function LevelsEditor({ data }: { data?: Preview }) {
         </>
       )}
       {rows.map((row, i) => (
-        <div key={i} className="flex items-end gap-2">
+        <div key={i} className="flex flex-wrap items-end gap-2">
           <label htmlFor={i ? "level-" + i : "watch-levels"}>
             حمایت {fa(i + 1)} (ریال)
             <Input
@@ -179,6 +185,21 @@ function LevelsEditor({ data }: { data?: Preview }) {
               onFocus={() => select(i)}
               onChange={(e) => change(i, e.target.value)}
               pattern="[0-9۰-۹٠-٩,٬]+"
+            />
+          </label>
+          <label htmlFor={"margin-" + i}>
+            فاصلهٔ اختصاصی ٪
+            <Input
+              id={"margin-" + i}
+              name="margin"
+              dir="ltr"
+              placeholder="فاصلهٔ عمومی"
+              value={margins[i] ?? ""}
+              onChange={(e) => {
+                const values = [...margins];
+                values[i] = e.target.value;
+                setMargins(values);
+              }}
             />
           </label>
           {data && (
@@ -197,6 +218,7 @@ function LevelsEditor({ data }: { data?: Preview }) {
               variant="outline"
               onClick={() => {
                 setRows(rows.filter((_, j) => i !== j));
+                setMargins(margins.filter((_, j) => i !== j));
                 select(0);
               }}
             >
@@ -228,8 +250,9 @@ function LevelsEditor({ data }: { data?: Preview }) {
     </div>
   );
 }
-function RawForm() {
+function RawForm({ options }: { options: RevisionOption[] }) {
   const [message, action, pending] = useActionState(registerWatch, "");
+  const [onlyBreakout, setOnlyBreakout] = useState(false);
   return (
     <form action={action} className="space-y-3">
       <p>
@@ -244,17 +267,34 @@ function RawForm() {
           نماد
           <Input id="watch-symbol" name="symbol" required placeholder="نام دقیق نماد" />
         </label>
-        <LevelsEditor />
-        <label htmlFor="watch-percent">
-          فاصله از بالای حمایت (درصد)
-          <Input id="watch-percent" name="percent" required defaultValue="3" />
-        </label>
+        <Button
+          type="button"
+          variant="outline"
+          aria-pressed={onlyBreakout}
+          onClick={() => setOnlyBreakout(!onlyBreakout)}
+        >
+          {onlyBreakout ? "افزودن پایش حمایت" : "فقط شکست، بدون حمایت"}
+        </Button>
+        {!onlyBreakout && <LevelsEditor />}
+        <ScenarioFields options={options} onlyBreakout={onlyBreakout} />
+        {onlyBreakout ? (
+          <input type="hidden" name="percent" value="0" />
+        ) : (
+          <label htmlFor="watch-percent">
+            فاصله از بالای حمایت (درصد)
+            <Input id="watch-percent" name="percent" required defaultValue="3" />
+          </label>
+        )}
         <label htmlFor="watch-thesis">
           دلیل پایش
           <Input id="watch-thesis" name="thesis" maxLength={300} placeholder="منتظر اصلاح تا حمایت هستم" />
         </label>
       </div>
-      <Button type="submit" name="basis" value="raw-close" disabled={pending}>
+      <input type="hidden" name="basis" value="raw-close" />
+      <Button type="submit" variant="outline" name="mode" value="proposal" disabled={pending}>
+        پیشنهاد برای تأیید در وب یا بله
+      </Button>
+      <Button type="submit" disabled={pending}>
         {pending ? "در حال ثبت…" : "تأیید قیمت خام و ثبت پایش"}
       </Button>
       <output className="mx-3">{message}</output>

@@ -79,11 +79,19 @@ export const nobitex = {
     const to = Math.floor(Date.now() / 1000);
     const from = fromIso ? Math.max(0, Math.floor(Date.parse(`${fromIso}T00:00:00Z`) / 1000) - 86_400) : to - 400 * 86_400;
     const symbol = nobitexUdfSymbol(insCode);
-    return parseNobitexUdfHistory(
-      await getText(`${NOBITEX}/market/udf/history?symbol=${encodeURIComponent(symbol)}&resolution=D&from=${from}&to=${to}`, {
-        timeoutMs: 12_000,
-      }),
-    );
+    // Nobitex UDF returns at most 500 candles per request; slice wider spans into 450-day windows.
+    const windowSec = 450 * 86_400;
+    const byDate = new Map<string, DailyPrice>();
+    for (let cursor = from; cursor < to; cursor += windowSec) {
+      const chunkTo = Math.min(to, cursor + windowSec);
+      const chunk = parseNobitexUdfHistory(
+        await getText(`${NOBITEX}/market/udf/history?symbol=${encodeURIComponent(symbol)}&resolution=D&from=${cursor}&to=${chunkTo}`, {
+          timeoutMs: 12_000,
+        }),
+      );
+      for (const day of chunk) byDate.set(day.tradeDate, day);
+    }
+    return [...byDate.values()].toSorted((a, b) => b.tradeDate.localeCompare(a.tradeDate));
   },
 };
 

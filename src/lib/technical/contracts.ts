@@ -36,11 +36,17 @@ export const series = z
   })
   .refine((s) => s.bars.every((b, i) => !i || b.time > s.bars[i - 1].time));
 
-export const indicator = z.strictObject({
-  version: z.literal(1),
-  name: z.enum(["SMA", "RSI", "volumeSMA"]),
-  period: z.int().min(2).max(250),
-});
+const period = z.int().min(2).max(250);
+const baseIndicator = { version: z.literal(1), period };
+export const indicator = z
+  .discriminatedUnion("name", [
+    z.strictObject({ ...baseIndicator, name: z.enum(["SMA", "EMA", "RSI", "volumeSMA", "ATR"]) }),
+    z.strictObject({ ...baseIndicator, name: z.literal("MACD"), fast: period, signal: period }),
+    z.strictObject({ ...baseIndicator, name: z.literal("Bollinger"), deviations: z.number().positive().max(10) }),
+    z.strictObject({ ...baseIndicator, name: z.literal("Stochastic"), signal: period }),
+  ])
+  .refine((s) => s.name !== "MACD" || s.fast < s.period, "MACD fast must be shorter than the slow period");
+export type Indicator = z.infer<typeof indicator>;
 export const line = z.strictObject({
   id: z.string().min(1),
   revision: z.int().positive(),

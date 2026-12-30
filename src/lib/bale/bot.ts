@@ -41,6 +41,7 @@ import type { MarketSources } from "@/lib/market/sources";
 import { decideMemory, loadActiveMemoryPrompt } from "@/lib/memory/service";
 import { portfolioOverview } from "@/lib/portfolio/overview";
 import { listAccounts, type WorkspaceCtx } from "@/lib/portfolio/service";
+import {decideWatch,pendingWatches,decisionLabels} from "@/lib/technical/proposals";
 import { approveProposal, listProposals, rejectProposal } from "@/lib/proposals/service";
 import { buildSkillIndexPrompt } from "@/lib/skills/service";
 import { fileStorage } from "@/lib/storage";
@@ -534,7 +535,8 @@ async function renderBranchesView(ctx: WorkspaceCtx, sources: MarketSources): Pr
 
 async function renderProposalsView(ctx: WorkspaceCtx): Promise<{ text: string; replyMarkup: BaleInlineKeyboard }> {
   const pending = (await listProposals(ctx)).filter((item) => item.status === "pending").slice(0, 8);
-  if (pending.length === 0) {
+  const watches=(await pendingWatches(ctx)).slice(0,8);
+  if (pending.length === 0&&!watches.length) {
     return {
       text: "هیچ پیشنهادی در انتظار تأیید نیست.",
       replyMarkup: {
@@ -548,9 +550,10 @@ async function renderProposalsView(ctx: WorkspaceCtx): Promise<{ text: string; r
     };
   }
   return {
-    text: `📋 پیشنهادهای در انتظار تأیید (${pending.length.toLocaleString("fa-IR")} مورد):`,
+    text: `📋 پیشنهادهای در انتظار تأیید (${(pending.length+watches.length).toLocaleString("fa-IR")} مورد):`,
     replyMarkup: {
       inline_keyboard: [
+        ...watches.map(w=>[{text:"بازبینی "+w.summary.split("\n")[0].slice(0,42),callback_data:"watch:view:"+w.id}]),
         ...pending.map((item) => [
           { text: `✅ ${item.title.slice(0, 26)}`, callback_data: `prop:approve:${item.id}` },
           { text: "❌ رد", callback_data: `prop:reject:${item.id}` },
@@ -646,7 +649,7 @@ async function handleCallback(deps: BaleHandlerDeps, query: BaleCallbackQuery) {
         await respondView(await renderBranchesView(ctx, deps.sources), "شاخه‌های آزمایشی");
         return;
       }
-      if (data === "cmd:proposals") {
+      if (data === "cmd:proposals" && chatId===link.baleChatId) {
         await respondView(await renderProposalsView(ctx), "پیشنهادهای باز");
         return;
       }
@@ -708,6 +711,27 @@ async function handleCallback(deps: BaleHandlerDeps, query: BaleCallbackQuery) {
     return;
   }
 
+  if(data.startsWith("watch:")){
+    const [,action,id]=data.split(":");
+    if(chatId!==link.baleChatId||!roleCan(link.role,{proposal:["approve"],portfolio:["write"]})){
+      await deps.bale.answerCallbackQuery(query.id,"فقط در حساب شخصی مجاز است.");return;
+    }
+    if(action==="view"){
+      const proposal=(await pendingWatches(ctx)).find(p=>p.id===id);
+      if(!proposal){await deps.bale.answerCallbackQuery(query.id,"پیشنهاد در دسترس نیست.");return;}
+      await deps.bale.answerCallbackQuery(query.id,"بازبینی پیشنهاد پایش");
+      await deps.bale.sendMessage({chatId,text:proposal.summary+"\nمهلت تأیید "+proposal.expiresAt.toLocaleString("fa-IR",{timeZone:"Asia/Tehran"}),replyMarkup:{inline_keyboard:[[
+       {text:"تأیید پایش",callback_data:"watch:approve:"+id},{text:"رد پیشنهاد",callback_data:"watch:reject:"+id}
+      ]]}});
+      return;
+    }
+    if(action!=="approve"&&action!=="reject"){await deps.bale.answerCallbackQuery(query.id,"عملیات ناشناخته");return;}
+    const result=await decideWatch(ctx,id,action).catch(()=>"unavailable");
+    await deps.bale.answerCallbackQuery(query.id,decisionLabels[result]);
+    if(messageId)await deps.bale.editMessageReplyMarkup({chatId,messageId});
+    await deps.bale.sendMessage({chatId,text:decisionLabels[result]});
+    return;
+  }
   if (data.startsWith("prop:")) {
     const [, action, proposalId] = data.split(":");
     if (!roleCan(link.role, { proposal: ["approve"] })) {
@@ -946,7 +970,7 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
     return;
   }
 
-  if (rawText === "/proposals") {
+  if (rawText === "/proposals" && chatId===link.baleChatId) {
     const view = await renderProposalsView(ctx);
     await deps.bale.sendMessage({ chatId, text: view.text, replyMarkup: view.replyMarkup });
     return;

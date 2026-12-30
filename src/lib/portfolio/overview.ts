@@ -4,7 +4,7 @@ import { fxDaily, indexDaily, instrument } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
 import { computeFees } from "@/lib/fees/calculate";
 import { replay, type LedgerProblem } from "@/lib/ledger/engine";
-import { ensureInstrument, performanceHistory, refreshQuotes, syncIndex, syncUsdt, type Quote } from "@/lib/market/service";
+import { ensureInstrument, ensureUsdtHistory, performanceHistory, refreshQuotes, syncIndex, syncUsdt, type Quote } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { quantityScale } from "@/lib/quantity";
 
@@ -20,8 +20,7 @@ async function bestEffort<T>(label: string, run: () => Promise<T>) {
   }
 }
 
-/** Everything the dashboard shows for a set of accounts, valued now. */
-export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSources, accountIds: string[], now = new Date()) {
+async function computeValuation(ctx: WorkspaceCtx, sources: MarketSources, accountIds: string[], now: Date) {
   const today = tehranDate(now);
   const entries = await loadEvents(ctx, accountIds);
 
@@ -32,14 +31,16 @@ export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSource
   const merged = consolidate(states);
   const insCodes = [...merged.positions.keys()];
 
-  for (const insCode of insCodes) await bestEffort(`instrument ${insCode}`, () => ensureInstrument(ctx.db, sources, insCode, now));
-  const quotes = await refreshQuotes(ctx.db, sources, insCodes, now);
+  await Promise.all(
+    insCodes.map((insCode) => bestEffort(`instrument ${insCode}`, () => ensureInstrument(ctx.db, sources, insCode, now))),
+  );
+  const [quotes, meta, fees] = await Promise.all([
+    refreshQuotes(ctx.db, sources, insCodes, now),
+    insCodes.length ? ctx.db.select().from(instrument).where(inArray(instrument.insCode, insCodes)) : Promise.resolve([]),
+    feeSchedule(ctx.db),
+  ]);
   const quoteBy = new Map(quotes.map((quote) => [quote.insCode, quote]));
-  const meta = insCodes.length
-    ? await ctx.db.select().from(instrument).where(inArray(instrument.insCode, insCodes))
-    : [];
   const metaBy = new Map(meta.map((row) => [row.insCode, row]));
-  const fees = await feeSchedule(ctx.db);
 
   const sellCost = (insCode: string, valueRial: bigint) => {
     const inst = metaBy.get(insCode);
@@ -77,12 +78,48 @@ export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSource
   for (const { event } of entries) {
     if ("insCode" in event && event.insCode) historicalCodes.add(event.insCode);
   }
-  const series = since ? await performanceSeries(ctx, sources, entries, [...historicalCodes], since, today, now) : [];
+
+  return {
+    today,
+    since,
+    rows,
+    totals: { ...valuation.totals, realizedPnlRial: merged.realizedPnlRial },
+    problems,
+    entries,
+    historicalCodes: [...historicalCodes],
+  };
+}
+
+/** Current holdings, totals, and ledger problems without syncing or computing historical benchmark series. */
+export async function portfolioValuation(ctx: WorkspaceCtx, sources: MarketSources, accountIds: string[], now = new Date()) {
+  const { since, rows, totals, problems } = await computeValuation(ctx, sources, accountIds, now);
+  return { since, rows, totals, problems };
+}
+
+/** Time-weighted return series compared against TEDPIX and USDT, computed independently of live KPI valuation. */
+export async function portfolioPerformanceSeries(ctx: WorkspaceCtx, sources: MarketSources, accountIds: string[], now = new Date()) {
+  const today = tehranDate(now);
+  const entries = await loadEvents(ctx, accountIds);
+  const since = entries.length ? entries.reduce((min, entry) => (entry.date < min ? entry.date : min), entries[0].date) : null;
+  if (!since) return { since: null, series: [] };
+
+  const historicalCodes = new Set<string>();
+  for (const { event } of entries) {
+    if ("insCode" in event && event.insCode) historicalCodes.add(event.insCode);
+  }
+  const series = await performanceSeries(ctx, sources, entries, [...historicalCodes], since, today, now);
+  return { since, series };
+}
+
+/** Everything the dashboard shows for a set of accounts, valued now. */
+export async function portfolioOverview(ctx: WorkspaceCtx, sources: MarketSources, accountIds: string[], now = new Date()) {
+  const { today, since, rows, totals, problems, entries, historicalCodes } = await computeValuation(ctx, sources, accountIds, now);
+  const series = since ? await performanceSeries(ctx, sources, entries, historicalCodes, since, today, now) : [];
 
   return {
     since,
     rows,
-    totals: { ...valuation.totals, realizedPnlRial: merged.realizedPnlRial },
+    totals,
     series,
     problems,
   };
@@ -125,6 +162,7 @@ async function performanceSeries(
   if (!todayFx || todayFx.fetchedAt.getTime() < now.getTime() - 10 * 60 * 1000) {
     await bestEffort("usdt sync", () => syncUsdt(ctx.db, sources, now));
   }
+  await bestEffort("usdt history", () => ensureUsdtHistory(ctx.db, sources, since, now));
 
   const [prices, indexRows, fxRows] = await Promise.all([
     performanceHistory(ctx.db, sources, insCodes, since, now),

@@ -15,6 +15,13 @@ import { barSources } from "./sources";
 const now = new Date("2026-11-11T12:00Z");
 const raw = JSON.stringify(daily);
 const bars = parseBars(raw, now);
+it("identifies the session when the last trade exceeds the reported high", () => {
+  const row = { ...daily.closingPriceDaily[0], dEven: 20251210, priceFirst: 339985,
+    priceMax: 344827, priceMin: 337855, pClosing: 345711, pDrCotVal: 350140 };
+  expect(() => parseBars(JSON.stringify({ closingPriceDaily: [row] }), now)).toThrow(
+    /Invalid OHLC on 2025-12-10.*high=344827.*last=350140/,
+  );
+});
 it("preserves separate TSETMC prices, date order, turnover and session status", () => {
   expect(bars).toHaveLength(30);
   expect(bars.filter((b) => b.last !== b.price)).toHaveLength(17);

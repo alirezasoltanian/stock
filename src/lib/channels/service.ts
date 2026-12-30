@@ -24,7 +24,7 @@ import { replay } from "@/lib/ledger/engine";
 import { refreshQuotes, storedHistory, syncIndex } from "@/lib/market/service";
 import { TEDPIX_INS_CODE, type MarketSources } from "@/lib/market/sources";
 import { normalizeFa } from "@/lib/market/tsetmc-parse";
-import { portfolioOverview } from "@/lib/portfolio/overview";
+import { portfolioValuation } from "@/lib/portfolio/overview";
 import { listAccounts, loadEvents, type WorkspaceCtx } from "@/lib/portfolio/service";
 import { createTradeImportProposal } from "@/lib/proposals/service";
 
@@ -802,7 +802,7 @@ export async function forkBranchFromMain(
   if (input.customVirtualCashRial === undefined || input.customVirtualCashRial === null) {
     const accounts = await listAccounts(ctx);
     if (accounts.length > 0) {
-      const overview = await portfolioOverview(ctx, sources, accounts.map((a) => a.id), now);
+      const overview = await portfolioValuation(ctx, sources, accounts.map((a) => a.id), now);
       baseCashRial = overview.totals.cashRial;
       basePositions = overview.rows.map((row) => ({
         insCode: row.insCode,
@@ -1022,7 +1022,7 @@ export async function channelsDashboard(ctx: WorkspaceCtx, sources: MarketSource
           .orderBy(asc(channelItemPick.createdAt))
       : [];
 
-  const mainOverview = accounts.length > 0 ? await portfolioOverview(ctx, sources, accounts.map((a) => a.id), now) : null;
+  const mainOverview = accounts.length > 0 ? await portfolioValuation(ctx, sources, accounts.map((a) => a.id), now) : null;
   const pricesBySymbol = new Map<string, bigint>();
   if (mainOverview) {
     for (const row of mainOverview.rows) {

@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { instrument, organization } from "@/db/schema";
+import { fxDaily, instrument, organization } from "@/db/schema";
 import type { MarketSources } from "@/lib/market/sources";
 import { createTestDb } from "@/test/db";
 
-import { portfolioOverview } from "./overview";
+import { comparisonSeries } from "./comparison";
+import { portfolioOverview, portfolioPerformanceSeries, portfolioValuation } from "./overview";
 import { createAccount, createBroker, createHolder, recordOpeningBalance, recordTrade } from "./service";
 
 const FOLAD = "46348559193224090";
@@ -101,8 +102,75 @@ describe("portfolio overview", () => {
     expect(series[0].indexReturn).toBe(0);
   });
 
+  it("backfills missing historical USDT rates so the comparison chart includes the USDT line", async () => {
+    await ctx.db.delete(fxDaily);
+    // Simulate fx_daily only having captured live rates after the portfolio's opening date (2026-11-10).
+    await ctx.db.insert(fxDaily).values({
+      pair: "USDT_IRR",
+      rateDate: "2026-11-11",
+      rateRial: 2_750_000n,
+      source: "nobitex",
+      fetchedAt: new Date("2026-11-11T17:30:00Z"),
+    });
+    const withUsdtHistory: MarketSources = {
+      ...sources,
+      nobitex: {
+        ...sources.nobitex,
+        history: async () => [
+          { tradeDate: "2026-11-11", closeRial: 2_600_000n, lastRial: 2_600_000n, yesterdayRial: 2_500_000n },
+          { tradeDate: "2026-11-10", closeRial: 2_500_000n, lastRial: 2_500_000n, yesterdayRial: 2_450_000n },
+        ],
+      },
+    };
+
+    const { series } = await portfolioOverview(ws(), withUsdtHistory, accounts, new Date("2026-11-13T09:00:00Z"));
+    const chart = comparisonSeries(series);
+    expect(chart.map((day) => day.date)).toEqual(["2026-11-10", "2026-11-11"]);
+    expect(chart[0].usdt).toBe(0);
+    // 2026-11-11 preserves the live 2,750,000 rial rate against backfilled 2,500,000 baseline (+10%).
+    expect(chart[1].usdt).toBeCloseTo(0.1, 10);
+  });
+
   it("only sees accounts in its own workspace", async () => {
     const overview = await portfolioOverview({ ...ws(), organizationId: "someone-else" }, sources, accounts);
     expect(overview.rows).toEqual([]);
+  });
+
+  it("computes valuation without triggering historical benchmark syncs, and series independently", async () => {
+    const now = new Date("2026-11-13T09:00:00Z");
+    const valuationOnlySources = {
+      tsetmc: {
+        info: sources.tsetmc.info,
+        quote: sources.tsetmc.quote,
+        history: async () => {
+          throw new Error("valuation must not fetch historical prices");
+        },
+        indexHistory: async () => {
+          throw new Error("valuation must not fetch index history");
+        },
+      },
+      nobitex: {
+        usdtRial: async () => {
+          throw new Error("valuation must not sync USDT");
+        },
+      },
+    } as unknown as MarketSources;
+
+    const [valuation, perf, full] = await Promise.all([
+      portfolioValuation(ws(), valuationOnlySources, accounts, now),
+      portfolioPerformanceSeries(ws(), sources, accounts, now),
+      portfolioOverview(ws(), sources, accounts, now),
+    ]);
+
+    expect(valuation).toEqual({
+      since: full.since,
+      rows: full.rows,
+      totals: full.totals,
+      problems: full.problems,
+    });
+    expect(perf).toEqual({
+      since: full.since,
+      series: full.series,
+    });
   });
 });

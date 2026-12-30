@@ -1,4 +1,7 @@
 import { eq } from "drizzle-orm";
+import { barSources } from "@/lib/market/sources";
+import daily from "@/lib/market/fixtures/daily-folad.json";
+import { folad } from "./folad";
 import { supportRun } from "@/db/schema";
 import { afterAll, beforeAll, it, expect, vi } from "vitest";
 import { createTestDb } from "@/test/db";
@@ -32,6 +35,87 @@ beforeAll(async () => {
   await db.insert(baleLink).values({ organizationId: "o", userId: "a", baleChatId: "123", baleUserId: "42" });
 }, 60000);
 afterAll(() => test.close());
+it("replays Folad and adjusted Energy through scheduled storage without duplicate notifications", async () => {
+  const { db, close } = await createTestDb();
+  const code = "74003";
+  const dates = folad.bars.map((b) => new Date(b.time).toISOString().slice(0, 10));
+  const prices = [...Array<number>(24).fill(48950), 40800, 40300, 38700, 34100, 32000, 26000];
+  const energy = {
+    closingPriceDaily: prices.map((p, i) => ({
+      dEven: Number(dates[i].replaceAll("-", "")),
+      pClosing: p,
+      priceFirst: p,
+      priceMax: p,
+      priceMin: p,
+      pDrCotVal: p,
+      priceYesterday: prices[i - 1] ?? p,
+      qTotTran5J: 100,
+      zTotTran: 1,
+      qTotCap: p * 100,
+    })),
+  };
+  const history = vi
+    .spyOn(barSources, "history")
+    .mockImplementation(async (c) => JSON.stringify(c === code ? energy : daily));
+  try {
+    await db.insert(organization).values({ id: "o", name: "o", slug: "o", createdAt: now });
+    await db
+      .insert(user)
+      .values({ id: "a", name: "a", email: "a@a.test", emailVerified: true, createdAt: now, updatedAt: now });
+    await db.insert(member).values({ id: "a", organizationId: "o", userId: "a", role: "owner", createdAt: now });
+    await db.insert(instrument).values([
+      { insCode: code, name: "انرژی", symbol: "انرژی", market: "tse", kind: "stock" },
+      { insCode: folad.insCode, name: "فولاد", symbol: "فولاد", market: "tse", kind: "stock" },
+    ]);
+    const common = { organizationId: "o", memberId: "a", start: dates[24] };
+    const created = await db
+      .insert(supportWatch)
+      .values([
+        {
+          ...common,
+          insCode: code,
+          rule: watchRule.parse({ ...rule, basis: "adjusted-close", anchorDay: dates[23], anchorPrice: 48950 }),
+        },
+        {
+          ...common,
+          insCode: folad.insCode,
+          rule: watchRule.parse({
+            ...rule,
+            supports: [],
+            trigger: {
+              level: 4500,
+              confirm: 1,
+              volume: true,
+              rearm: true,
+              reenter: true,
+              direction: "above",
+              distance: { unit: "percent", value: 5 },
+            },
+          }),
+        },
+      ])
+      .returning();
+    const snapshot = async () =>
+      (await readWatches({ db, organizationId: "o", userId: "a" }))
+        .filter((w) => created.some((c) => c.id === w.id))
+        .toSorted((a, b) => a.id.localeCompare(b.id));
+    await scanWatches(db, undefined, now, true, true);
+    const first = await snapshot();
+    const energyWatch = first.find((w) => w.symbol === "انرژی")!;
+    expect(energyWatch.latest?.states).toEqual(["broken", "broken", "near"]);
+    expect(energyWatch.events).toHaveLength(5);
+    const steel = first.find((w) => w.symbol === "فولاد")!;
+    expect(steel.latest?.trigger).toMatchObject({ breakPrice: 4540, entry: "outside", reference: 4500 });
+    expect(steel.events).toHaveLength(2);
+    await scanWatches(db, undefined, now, true, true);
+    expect(await snapshot()).toEqual(first);
+    await scanWatches(db, undefined, now);
+    expect(await snapshot()).toEqual(first);
+  } finally {
+    history.mockRestore();
+    await close();
+  }
+}, 60000);
 it("does not repeat inside a zone and reports a gap without inventing a touch", () => {
   const a = step(rule, 48950);
   expect(step(rule, 40800, a.states).changes).toHaveLength(1);

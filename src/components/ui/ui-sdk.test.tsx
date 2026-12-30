@@ -3,8 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BaleLinkCard } from "@/components/assistant/bale-link-card";
 import { MemoryPanel } from "@/components/assistant/memory-panel";
 import { ContextCursorBar, ForkBranchDialog, InboxBindBar, SignalActionControls } from "@/components/channels/channels-controls";
@@ -240,6 +245,44 @@ describe("shared UI SDK controls", () => {
 
     expect(markup).toContain(":not([popover])");
     expect(markup).not.toContain("*:w-full");
+  });
+
+  it("resets inherited whitespace-nowrap on top-layer popups rendered inside TableCell", () => {
+    const markup = renderToStaticMarkup(
+      <div dir="rtl">
+        <Table>
+          <TableBody>
+            <TableRow>
+              <TableCell>
+                <Tooltip>
+                  <TooltipTrigger aria-label="هشدار قیمت">!</TooltipTrigger>
+                  <TooltipContent id="test-tooltip">قیمت دیروز TSETMC با پایانی ثبت‌شده‌ی ما نمی‌خواند.</TooltipContent>
+                </Tooltip>
+                <Popover defaultOpen>
+                  <PopoverTrigger>جزئیات</PopoverTrigger>
+                  <PopoverContent id="test-popover">متن بلند پاپ‌اور</PopoverContent>
+                </Popover>
+                <Dialog defaultOpen>
+                  <DialogTrigger>ویرایش</DialogTrigger>
+                  <DialogContent id="test-dialog">متن دیالوگ</DialogContent>
+                </Dialog>
+                <Sheet defaultOpen>
+                  <SheetTrigger>کشو</SheetTrigger>
+                  <SheetContent id="test-sheet">متن کشو</SheetContent>
+                </Sheet>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>,
+    );
+
+    for (const id of ["test-tooltip", "test-popover", "test-dialog", "test-sheet"]) {
+      const match = markup.match(new RegExp(`<[^>]*id="${id}"[^>]*>`));
+      expect(match?.[0]).toBeTruthy();
+      expect(match?.[0]).toContain("whitespace-normal");
+      expect(match?.[0]).toContain("text-start");
+    }
   });
 
   it("allows opening NewAccountDialog directly even before any holder exists", () => {

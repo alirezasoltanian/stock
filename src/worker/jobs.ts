@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Job } from "pg-boss";
 import { z } from "zod";
 
@@ -11,10 +11,13 @@ import { checkCodalAlerts, sendDueJournalReminders } from "@/lib/bale/notificati
 import { expireChannelContent } from "@/lib/channels/retention";
 import { checkSignalTargetsAndStops } from "@/lib/channels/service";
 import { formatNumberFa } from "@/lib/format";
-import { backfillHistory, ensureInstrument, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
+import { backfillHistory, ensureInstrument, ensureUsdtHistory, refreshQuotes, syncIndex, syncUsdt } from "@/lib/market/service";
 import { liveSources } from "@/lib/market/sources";
 import { expireProposals } from "@/lib/proposals/service";
 import { dispatchWatches, scanWatches } from "@/lib/technical/watch-service";
+import { reviewEvents } from "@/lib/technical/journal";
+import { watchProposal } from "@/db/schema";
+import { lte } from "drizzle-orm";
 
 export type JobDefinition = {
   name: string;
@@ -56,6 +59,17 @@ export const backfillJobData = z.object({ insCode: z.string(), from: z.string().
 
 export const jobs: JobDefinition[] = [
   {
+    name:"technical.evaluate-bars",cron:"* * * * *",
+    handler:async()=>scanWatches(db,undefined,new Date(),Boolean(process.env.BALE_BOT_TOKEN?.trim()),false,true),
+  },
+  {
+    name:"technical.review-events",cron:"*/2 * * * *",
+    handler:async()=>{
+      await db.update(watchProposal).set({status:"expired",decidedAt:new Date()}).where(and(eq(watchProposal.status,"pending"),lte(watchProposal.expiresAt,new Date())));
+      await reviewEvents(db);
+    },
+  },
+  {
     name: "technical.support-close",
     cron: "1-59/2 * * * *",
     handler: async () => scanWatches(db, undefined, new Date(), Boolean(process.env.BALE_BOT_TOKEN?.trim()), true),
@@ -92,7 +106,13 @@ export const jobs: JobDefinition[] = [
     cron: "0 13,21 * * *",
     handler: async () => {
       const rate = await syncUsdt(db, liveSources);
-      console.log(`[worker] usdt ${rate} rial`);
+      const [earliest] = await db
+        .select({ occurredOn: ledgerEntry.occurredOn })
+        .from(ledgerEntry)
+        .orderBy(asc(ledgerEntry.occurredOn))
+        .limit(1);
+      const backfilled = earliest ? await ensureUsdtHistory(db, liveSources, earliest.occurredOn) : 0;
+      console.log(`[worker] usdt ${rate} rial${backfilled > 0 ? `, backfilled ${backfilled} days` : ""}`);
     },
   },
   {
