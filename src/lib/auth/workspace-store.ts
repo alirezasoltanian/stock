@@ -31,16 +31,33 @@ export async function ensurePersonalWorkspace(user: {
   const organizationId = randomUUID();
   const now = new Date();
 
-  await db.transaction(async (tx) => {
-    await tx.insert(organization).values({ id: organizationId, ...workspace, createdAt: now });
-    await tx.insert(member).values({
-      id: randomUUID(),
-      organizationId,
-      userId: user.id,
-      role: "owner",
-      createdAt: now,
-    });
-  });
+  return db.transaction(async (tx) => {
+    const [insertedOrg] = await tx
+      .insert(organization)
+      .values({ id: organizationId, ...workspace, createdAt: now })
+      .onConflictDoNothing({ target: organization.slug })
+      .returning({ id: organization.id });
 
-  return organizationId;
+    if (insertedOrg) {
+      await tx.insert(member).values({
+        id: randomUUID(),
+        organizationId: insertedOrg.id,
+        userId: user.id,
+        role: "owner",
+        createdAt: now,
+      });
+      return insertedOrg.id;
+    }
+
+    const [existingOrg] = await tx
+      .select({ id: organization.id })
+      .from(organization)
+      .where(eq(organization.slug, workspace.slug))
+      .limit(1);
+    if (existingOrg) return existingOrg.id;
+
+    const existingMember = await findDefaultWorkspaceId(user.id);
+    if (existingMember) return existingMember;
+    throw new Error("Could not create or resolve personal workspace.");
+  });
 }

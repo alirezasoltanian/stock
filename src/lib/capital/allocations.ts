@@ -61,19 +61,18 @@ export async function loadCapitalEntriesForAccounts(db: Db, organizationId: stri
     .orderBy(asc(ledgerEntry.occurredOn), asc(ledgerEntry.seq));
 
   const entryIds = entryRows.map((row) => row.id);
-  const [allocRows, reallocRows] = await Promise.all([
+  const allocRows =
     entryIds.length > 0
-      ? db
+      ? await db
           .select()
           .from(ledgerEntryAllocation)
           .where(and(eq(ledgerEntryAllocation.organizationId, organizationId), inArray(ledgerEntryAllocation.ledgerEntryId, entryIds)))
-      : Promise.resolve([]),
-    db
-      .select()
-      .from(sourceReallocation)
-      .where(and(eq(sourceReallocation.organizationId, organizationId), inArray(sourceReallocation.accountId, accountIds)))
-      .orderBy(asc(sourceReallocation.occurredOn), asc(sourceReallocation.seq)),
-  ]);
+      : [];
+  const reallocRows = await db
+    .select()
+    .from(sourceReallocation)
+    .where(and(eq(sourceReallocation.organizationId, organizationId), inArray(sourceReallocation.accountId, accountIds)))
+    .orderBy(asc(sourceReallocation.occurredOn), asc(sourceReallocation.seq));
 
   const entries: CapitalLedgerEntry[] = entryRows.map((row) => ({
     id: row.id,

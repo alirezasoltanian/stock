@@ -1,4 +1,5 @@
-import { boolean, pgTable, text, uuid, jsonb, date, timestamp, integer, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, check, pgTable, text, uuid, jsonb, date, timestamp, integer, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { member } from "./auth-tables";
 import { instrument } from "./portfolio-schema";
 import type { Snapshot, WatchRule } from "@/lib/technical/support";
@@ -34,6 +35,7 @@ export const supportWatch = pgTable(
   (t) => [
     uniqueIndex("scenario_revision").on(t.memberId, t.family, t.revision),
     index("scenario_scan").on(t.lifecycle, t.insCode),
+    check("support_watch_lifecycle_check", sql`${t.lifecycle} in ('active','paused','archived','expired')`),
   ],
 );
 export const supportEvent = pgTable(
@@ -98,7 +100,10 @@ export const watchProposal = pgTable(
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     appliedWatch: uuid("applied_watch").references(() => supportWatch.id, { onDelete: "cascade" }),
   },
-  (t) => [index("watch_pending").on(t.memberId, t.status, t.expiresAt)],
+  (t) => [
+    index("watch_pending").on(t.memberId, t.status, t.expiresAt),
+    index("watch_proposal_pending_expires_idx").on(t.expiresAt).where(sql`${t.status} = 'pending'`),
+  ],
 );
 export const watchJournal = pgTable(
   "watch_journal",

@@ -1,4 +1,4 @@
-import { ChartCandlestickIcon } from "lucide-react";
+import { BrandLogo } from "@/components/shell/brand-logo";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -15,8 +15,8 @@ export function AuthCard({
     <main className="grid min-h-screen place-items-center bg-muted/40 px-5">
       <Card className="w-full max-w-sm">
         <CardHeader className="items-center text-center">
-          <div className="mx-auto mb-2 flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <ChartCandlestickIcon className="size-5" />
+          <div className="mx-auto mb-2 flex size-10 items-center justify-center">
+            <BrandLogo className="size-10" />
           </div>
           <CardTitle className="text-xl">{title}</CardTitle>
           {description && <CardDescription>{description}</CardDescription>}

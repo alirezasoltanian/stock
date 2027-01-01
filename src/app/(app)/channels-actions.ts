@@ -69,7 +69,7 @@ export async function updateContextCursorAction(input: {
   focusFilter?: string | null;
 }): Promise<ChannelActionResult> {
   try {
-    const { ctx } = await workspaceCtx({ portfolio: ["read"] });
+    const { ctx } = await workspaceCtx({ portfolio: ["write"] });
     await updateContextCursor(ctx, {
       mode: input.mode,
       ...(input.cutNow ? { mode: "since" as const, cutAt: new Date() } : {}),

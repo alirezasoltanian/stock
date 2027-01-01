@@ -8,7 +8,10 @@ vi.mock("@/db", () => ({
     select: () => ({
       from: () => ({
         limit: async () => [{ id: "org-1" }],
-        where: () => ({ limit: async () => [{ userId: "user-1" }] }),
+        where: () => ({
+          limit: async () => [{ userId: "user-1" }],
+          orderBy: () => ({ limit: async () => [{ userId: "user-1" }] }),
+        }),
       }),
     }),
   },

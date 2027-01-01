@@ -87,6 +87,8 @@ export const channelItem = pgTable(
     uniqueIndex("channel_item_org_dedupe_uidx").on(t.organizationId, t.dedupeKey),
     index("channel_item_org_pub_idx").on(t.organizationId, t.publishedAt),
     index("channel_item_org_source_idx").on(t.organizationId, t.sourceId),
+    index("channel_item_open_ins_code_idx").on(t.primaryInsCode).where(sql`${t.outcomeStatus} = 'open'`),
+    index("channel_item_media_created_idx").on(t.createdAt).where(sql`${t.mediaFileKey} is not null`),
   ],
 );
 
@@ -196,6 +198,8 @@ export const branchAction = pgTable(
   },
   (t) => [
     index("branch_action_branch_idx").on(t.branchId, t.occurredOn),
+    index("branch_action_org_occurred_idx").on(t.organizationId, t.occurredOn),
+    index("branch_action_channel_item_idx").on(t.channelItemId),
     check("branch_action_positive", sql`${t.quantity} > 0 and ${t.priceRial} > 0`),
   ],
 );

@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 
-import { aiProviderProfile } from "@/db/schema";
+import { aiProviderProfile, organization } from "@/db/schema";
 import type { AiProviderRuntimeConfig } from "@/lib/ai/models";
 import { decryptJson, encryptJson } from "@/lib/connectors/crypto";
 import { readAiEnv } from "@/lib/env";
@@ -169,6 +169,7 @@ export async function createAiProviderProfile(
 
   const created = await ctx.db.transaction(async (tx) => {
     if (input.activate) {
+      await tx.select({ id: organization.id }).from(organization).where(eq(organization.id, ctx.organizationId)).for("update");
       await tx
         .update(aiProviderProfile)
         .set({ isActive: false, updatedAt: new Date() })
@@ -200,6 +201,7 @@ export async function createAiProviderProfile(
 /** Activates one workspace profile, or passes `null` to revert to the server `.env` gateway default. */
 export async function activateAiProviderProfile(ctx: WorkspaceCtx, id: string | null): Promise<void> {
   await ctx.db.transaction(async (tx) => {
+    await tx.select({ id: organization.id }).from(organization).where(eq(organization.id, ctx.organizationId)).for("update");
     await tx
       .update(aiProviderProfile)
       .set({ isActive: false, updatedAt: new Date() })

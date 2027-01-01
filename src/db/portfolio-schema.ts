@@ -254,6 +254,8 @@ export const ledgerEntry = pgTable(
     index("ledger_account_idx").on(t.accountId, t.occurredOn, t.seq),
     index("ledger_org_idx").on(t.organizationId),
     index("ledger_transfer_group_idx").on(t.transferGroupId),
+    index("ledger_entry_ins_code_idx").on(t.insCode),
+    index("ledger_entry_created_by_idx").on(t.createdBy),
     uniqueIndex("ledger_reversal_unique").on(t.reversesEntryId),
     check("ledger_quantity_positive", sql`${t.quantity} is null or ${t.quantity} > 0`),
     check("ledger_amounts_non_negative", sql`coalesce(${t.priceRial}, 0) >= 0 and coalesce(${t.amountRial}, 0) >= 0 and ${t.feeRial} >= 0 and ${t.taxRial} >= 0`),

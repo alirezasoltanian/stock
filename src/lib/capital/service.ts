@@ -97,19 +97,24 @@ export async function getOrCreateCapitalSource(
   ctx: WorkspaceCtx,
   input: { name: string; kind?: CapitalSourceKind; note?: string | null },
 ) {
-  const existing = await findCapitalSourceByName(ctx, input.name);
-  if (existing) {
-    if (existing.archived) {
-      const [restored] = await ctx.db
-        .update(capitalSource)
-        .set({ archived: false })
-        .where(eq(capitalSource.id, existing.id))
-        .returning();
-      return restored;
-    }
-    return existing;
-  }
-  return createCapitalSource(ctx, input);
+  const trimmed = input.name.trim();
+  const normalizedName = normalizeSourceName(trimmed);
+  if (!normalizedName) throw new Error("نام منبع سرمایه نباید خالی باشد.");
+  const [row] = await ctx.db
+    .insert(capitalSource)
+    .values({
+      organizationId: ctx.organizationId,
+      name: trimmed,
+      normalizedName,
+      kind: input.kind ?? "personal",
+      note: input.note?.trim() || null,
+    })
+    .onConflictDoUpdate({
+      target: [capitalSource.organizationId, capitalSource.normalizedName],
+      set: { archived: false },
+    })
+    .returning();
+  return row;
 }
 
 export async function updateCapitalSource(
@@ -349,41 +354,52 @@ export async function settleSourceCashWithUnallocated(
   },
 ): Promise<{ applied: boolean; amountRial: bigint }> {
   const threshold = input.thresholdRial ?? CAPITAL_CASH_DUST_THRESHOLD_RIAL;
-  const { entries, allocations, reallocations } = await loadCapitalEntriesForAccounts(ctx.db, ctx.organizationId, [input.accountId]);
-  const state = replayCapital(entries, allocations, reallocations);
-  const sourceCash = state.sources.get(input.sourceId)?.byAccount.get(input.accountId)?.cashRial ?? 0n;
-  const unallocatedCash = state.sources.get(UNALLOCATED_SOURCE)?.byAccount.get(input.accountId)?.cashRial ?? 0n;
+  return ctx.db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db;
+    const txCtx: WorkspaceCtx = { ...ctx, db: txDb };
+    const [acc] = await tx
+      .select({ id: brokerageAccount.id })
+      .from(brokerageAccount)
+      .where(and(eq(brokerageAccount.id, input.accountId), eq(brokerageAccount.organizationId, ctx.organizationId)))
+      .for("update");
+    if (!acc) throw new Error("حساب کارگزاری در این فضای کاری پیدا نشد.");
 
-  if (input.kind === "sweep_dust_to_unallocated") {
-    if (sourceCash <= 0n || sourceCash > threshold) return { applied: false, amountRial: 0n };
-    await recordSourceReallocation(ctx, {
+    const { entries, allocations, reallocations } = await loadCapitalEntriesForAccounts(txDb, ctx.organizationId, [input.accountId]);
+    const state = replayCapital(entries, allocations, reallocations);
+    const sourceCash = state.sources.get(input.sourceId)?.byAccount.get(input.accountId)?.cashRial ?? 0n;
+    const unallocatedCash = state.sources.get(UNALLOCATED_SOURCE)?.byAccount.get(input.accountId)?.cashRial ?? 0n;
+
+    if (input.kind === "sweep_dust_to_unallocated") {
+      if (sourceCash <= 0n || sourceCash > threshold) return { applied: false, amountRial: 0n };
+      await recordSourceReallocation(txCtx, {
+        accountId: input.accountId,
+        date: input.date,
+        fromSourceId: input.sourceId,
+        toSourceId: null,
+        amountRial: sourceCash,
+        note: "تسویهٔ خُرده‌نقد باقیمانده با پول آزاد",
+      });
+      return { applied: true, amountRial: sourceCash };
+    }
+
+    if (sourceCash >= 0n) return { applied: false, amountRial: 0n };
+    const deficit = -sourceCash;
+    if (deficit > threshold) {
+      throw new Error(`کسری منبع (${formatToman(deficit)}) از سقف مجاز تسویهٔ سریع (${formatToman(threshold)}) بیشتر است.`);
+    }
+    if (unallocatedCash < deficit) {
+      throw new Error(`نقد پول آزاد (${formatToman(unallocatedCash)}) برای تکمیل کسری ${formatToman(deficit)} کافی نیست.`);
+    }
+    await recordSourceReallocation(txCtx, {
       accountId: input.accountId,
       date: input.date,
-      fromSourceId: input.sourceId,
-      toSourceId: null,
-      amountRial: sourceCash,
-      note: "تسویهٔ خُرده‌نقد باقیمانده با پول آزاد",
+      fromSourceId: null,
+      toSourceId: input.sourceId,
+      amountRial: deficit,
+      note: "تکمیل کسری جزئی منبع از پول آزاد",
     });
-    return { applied: true, amountRial: sourceCash };
-  }
-
-  if (sourceCash >= 0n) return { applied: false, amountRial: 0n };
-  const deficit = -sourceCash;
-  if (deficit > threshold) {
-    throw new Error(`کسری منبع (${formatToman(deficit)}) از سقف مجاز تسویهٔ سریع (${formatToman(threshold)}) بیشتر است.`);
-  }
-  if (unallocatedCash < deficit) {
-    throw new Error(`نقد پول آزاد (${formatToman(unallocatedCash)}) برای تکمیل کسری ${formatToman(deficit)} کافی نیست.`);
-  }
-  await recordSourceReallocation(ctx, {
-    accountId: input.accountId,
-    date: input.date,
-    fromSourceId: null,
-    toSourceId: input.sourceId,
-    amountRial: deficit,
-    note: "تکمیل کسری جزئی منبع از پول آزاد",
+    return { applied: true, amountRial: deficit };
   });
-  return { applied: true, amountRial: deficit };
 }
 
 export async function reverseSourceReallocation(ctx: WorkspaceCtx, reallocationId: string, note?: string) {

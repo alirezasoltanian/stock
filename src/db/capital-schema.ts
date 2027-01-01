@@ -99,7 +99,7 @@ export const sourceReallocation = pgTable(
     check("reallocation_distinct_sources", sql`${t.reversesId} is not null or ${t.fromSourceId} is distinct from ${t.toSourceId}`),
     check(
       "reallocation_payload",
-      sql`${t.reversesId} is not null or ((${t.insCode} is not null and ${t.quantity} > 0 and ${t.amountRial} is null) or (${t.insCode} is null and ${t.amountRial} > 0 and ${t.quantity} is null))`,
+      sql`${t.reversesId} is not null or ((${t.insCode} is not null and ${t.quantity} is not null and ${t.quantity} > 0 and ${t.amountRial} is null) or (${t.insCode} is null and ${t.quantity} is null and ${t.amountRial} is not null and ${t.amountRial} > 0))`,
     ),
   ],
 );
@@ -137,7 +137,7 @@ export const fundUnitEvent = pgTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     fundPoolId: uuid("fund_pool_id")
       .notNull()
-      .references(() => fundPool.id, { onDelete: "cascade" }),
+      .references(() => fundPool.id, { onDelete: "restrict" }),
     capitalSourceId: uuid("capital_source_id")
       .notNull()
       .references(() => capitalSource.id, { onDelete: "restrict" }),
@@ -160,7 +160,7 @@ export const fundUnitEvent = pgTable(
     check("fund_unit_event_reversal_target", sql`(${t.kind} = 'reversal') = (${t.reversesEventId} is not null)`),
     check(
       "fund_unit_event_positive",
-      sql`${t.kind} = 'reversal' or (${t.amountRial} > 0 and ${t.navPerUnitRial} > 0 and ${t.units} > 0)`,
+      sql`${t.kind} = 'reversal' or (${t.amountRial} is not null and ${t.amountRial} > 0 and ${t.navPerUnitRial} is not null and ${t.navPerUnitRial} > 0 and ${t.units} is not null and ${t.units} > 0)`,
     ),
   ],
 );

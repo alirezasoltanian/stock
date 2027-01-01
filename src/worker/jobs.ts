@@ -171,8 +171,13 @@ export const jobs: JobDefinition[] = [
       const token = process.env.BALE_BOT_TOKEN?.trim();
       if (!token) return;
       const bale = createBaleClient(token);
+      const linksByOrg = new Map<string, Awaited<ReturnType<typeof listWorkspaceBaleLinks>>>();
       for (const item of triggered) {
-        const links = await listWorkspaceBaleLinks(db, item.organizationId);
+        let links = linksByOrg.get(item.organizationId);
+        if (!links) {
+          links = await listWorkspaceBaleLinks(db, item.organizationId);
+          linksByOrg.set(item.organizationId, links);
+        }
         const label = item.hit === "hit_target" ? "🎯 رسیدن به تارگت" : "🛑 برخورد به حد ضرر";
         const text = `${label} — ${item.symbol}\nمنبع سیگنال: ${item.sourceName}\nقیمت پایانی: ${formatNumberFa(item.priceRial)} ریال`;
         for (const link of links) await bale.sendMessage({ chatId: link.baleChatId, text });

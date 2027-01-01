@@ -204,6 +204,13 @@
       "when": 1798575600000,
       "tag": "0028_watch_proposals",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798662000000,
+      "tag": "0029_database_deslop_hardening",
+      "breakpoints": true
     }
   ]
 }

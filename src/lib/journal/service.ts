@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 
-import { decisionJournal, instrument, personalRule } from "@/db/schema";
+import { brokerageAccount, decisionJournal, instrument, ledgerEntry, personalRule, proposal } from "@/db/schema";
 import { tehranDate } from "@/lib/dates";
 import type { MarketSources } from "@/lib/market/sources";
 import { portfolioValuation } from "@/lib/portfolio/overview";
@@ -203,6 +203,30 @@ export async function createJournalEntry(
     reviewOn?: string | null;
   },
 ) {
+  if (input.accountId) {
+    const [acc] = await ctx.db
+      .select({ id: brokerageAccount.id })
+      .from(brokerageAccount)
+      .where(and(eq(brokerageAccount.id, input.accountId), eq(brokerageAccount.organizationId, ctx.organizationId)))
+      .limit(1);
+    if (!acc) throw new Error("حساب کارگزاری در این فضای کاری پیدا نشد.");
+  }
+  if (input.ledgerEntryId) {
+    const [entry] = await ctx.db
+      .select({ id: ledgerEntry.id })
+      .from(ledgerEntry)
+      .where(and(eq(ledgerEntry.id, input.ledgerEntryId), eq(ledgerEntry.organizationId, ctx.organizationId)))
+      .limit(1);
+    if (!entry) throw new Error("ردیف دفتر کل در این فضای کاری پیدا نشد.");
+  }
+  if (input.proposalId) {
+    const [prop] = await ctx.db
+      .select({ id: proposal.id })
+      .from(proposal)
+      .where(and(eq(proposal.id, input.proposalId), eq(proposal.organizationId, ctx.organizationId)))
+      .limit(1);
+    if (!prop) throw new Error("پیشنهاد در این فضای کاری پیدا نشد.");
+  }
   const [row] = await ctx.db
     .insert(decisionJournal)
     .values({

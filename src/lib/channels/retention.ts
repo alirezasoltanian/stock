@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, lt, ne, notExists, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, lte, ne, notExists, or, sql } from "drizzle-orm";
 import { branchAction, channelCitation, channelItem as item } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { fileStorage } from "@/lib/storage";
@@ -21,11 +21,21 @@ export async function expireChannelContent(db: Db, now = new Date(), remove = (k
     or(inArray(item.kind, ["news", "noise", "analysis"]), ne(item.outcomeStatus, "open")),
   ));
 
+  const minMediaDays = Math.min(retentionDays.image, retentionDays.audio, retentionDays.video, retentionDays.document);
   const age = sql<number>`case split_part(lower(${item.mediaType}), '/', 1)
     when 'image' then ${retentionDays.image}::int when 'audio' then ${retentionDays.audio}::int
     when 'video' then ${retentionDays.video}::int else ${retentionDays.document}::int end`;
-  const files = await db.select({ id: item.id, org: item.organizationId, key: item.mediaFileKey }).from(item)
-    .where(and(isNotNull(item.mediaFileKey), sql`${item.createdAt} + (${age}) * interval '1 day' <= ${now.toISOString()}::timestamptz`));
+  const files = await db
+    .select({ id: item.id, org: item.organizationId, key: item.mediaFileKey })
+    .from(item)
+    .where(
+      and(
+        isNotNull(item.mediaFileKey),
+        lte(item.createdAt, cutoff(minMediaDays)),
+        sql`${item.createdAt} + (${age}) * interval '1 day' <= ${now.toISOString()}::timestamptz`,
+      ),
+    )
+    .limit(500);
   const failures: unknown[] = [];
   for (const { id, org, key } of files) {
     if (!key?.startsWith(org + "/")) continue;

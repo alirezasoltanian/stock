@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { messageSources } from "@/lib/channels/citations";
 import { channelCitation, channelItem, chatMessage, conversation } from "@/db/schema";
@@ -73,13 +73,15 @@ export async function listConversations(ctx: MemberCtx, limit = 50) {
     .limit(limit);
 }
 
-export async function loadMessages(ctx: MemberCtx, conversationId: string): Promise<UIMessage[]> {
+export async function loadMessages(ctx: MemberCtx, conversationId: string, limit = 500): Promise<UIMessage[]> {
   await getConversation(ctx, conversationId);
   const rows = await ctx.db
     .select()
     .from(chatMessage)
     .where(eq(chatMessage.conversationId, conversationId))
-    .orderBy(asc(chatMessage.createdAt), asc(chatMessage.id));
+    .orderBy(desc(chatMessage.createdAt), desc(chatMessage.id))
+    .limit(limit);
+  rows.reverse();
   return rows.map((row) => ({
     id: row.id,
     role: row.role,
@@ -107,10 +109,10 @@ export async function saveMessages(
         inArray(chatMessage.id, replacedReplies),
       ));
     }
-    for (const [index, message] of messages.entries()) {
-      const saved = await tx
-        .insert(chatMessage)
-        .values({
+    const saved = await tx
+      .insert(chatMessage)
+      .values(
+        messages.map((message, index) => ({
           id: message.id,
           conversationId,
           role: message.role,
@@ -119,22 +121,47 @@ export async function saveMessages(
           channel,
           // Keeps insertion order stable when many messages are saved at once.
           createdAt: new Date(base + index),
-        })
-        .onConflictDoUpdate({
-          target: chatMessage.id,
-          set: { parts: sql`excluded.parts`, metadata: sql`excluded.metadata` },
-          setWhere: eq(chatMessage.conversationId, conversationId),
-        }).returning({ id: chatMessage.id });
-      if (saved.length && message.role === "assistant") {
+        })),
+      )
+      .onConflictDoUpdate({
+        target: chatMessage.id,
+        set: { parts: sql`excluded.parts`, metadata: sql`excluded.metadata` },
+        setWhere: eq(chatMessage.conversationId, conversationId),
+      })
+      .returning({ id: chatMessage.id });
+
+    const savedIds = new Set(saved.map((row) => row.id));
+    const savedAssistantMessages = messages.filter((m) => m.role === "assistant" && savedIds.has(m.id));
+    if (savedAssistantMessages.length > 0) {
+      const assistantIds = savedAssistantMessages.map((m) => m.id);
+      await tx.delete(channelCitation).where(inArray(channelCitation.messageId, assistantIds));
+      const citedByMessage = new Map<string, string[]>();
+      const allCitedIds = new Set<string>();
+      for (const message of savedAssistantMessages) {
         const ids = [...messageSources(message).cited];
-        await tx.delete(channelCitation).where(eq(channelCitation.messageId, message.id));
-        if (ids.length) {
-          const rows = await tx.select({ itemId: channelItem.id }).from(channelItem)
-            .where(and(eq(channelItem.organizationId, ctx.organizationId), inArray(channelItem.id, ids)));
-          if (rows.length) await tx.insert(channelCitation).values(rows.map(row => ({ ...row, messageId: message.id })));
+        if (ids.length > 0) {
+          citedByMessage.set(message.id, ids);
+          for (const id of ids) allCitedIds.add(id);
+        }
+      }
+      if (allCitedIds.size > 0) {
+        const validRows = await tx
+          .select({ itemId: channelItem.id })
+          .from(channelItem)
+          .where(and(eq(channelItem.organizationId, ctx.organizationId), inArray(channelItem.id, [...allCitedIds])));
+        const validItemIds = new Set(validRows.map((row) => row.itemId));
+        const citationRows: { messageId: string; itemId: string }[] = [];
+        for (const [messageId, ids] of citedByMessage) {
+          for (const itemId of ids) {
+            if (validItemIds.has(itemId)) citationRows.push({ messageId, itemId });
+          }
+        }
+        if (citationRows.length > 0) {
+          await tx.insert(channelCitation).values(citationRows);
         }
       }
     }
+
     const firstUser = messages.find((message) => message.role === "user");
     await tx
       .update(conversation)

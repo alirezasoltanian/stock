@@ -62,6 +62,7 @@ export async function readWatches(ctx: WorkspaceCtx) {
       ),
     );
   if (!items.length) return [];
+  const rowCap = Math.max(100, items.length * 25);
   const events = await ctx.db
     .select()
     .from(supportEvent)
@@ -71,7 +72,8 @@ export async function readWatches(ctx: WorkspaceCtx) {
         items.map((i) => i.id),
       ),
     )
-    .orderBy(desc(supportEvent.day), desc(supportEvent.revision));
+    .orderBy(desc(supportEvent.day), desc(supportEvent.revision))
+    .limit(rowCap);
   const notes = await ctx.db
     .select()
     .from(watchJournal)
@@ -81,7 +83,8 @@ export async function readWatches(ctx: WorkspaceCtx) {
         items.map((i) => i.id),
       ),
     )
-    .orderBy(desc(watchJournal.revision));
+    .orderBy(desc(watchJournal.revision))
+    .limit(rowCap);
   const [link] = await ctx.db
     .select({ id: baleLink.id })
     .from(baleLink)

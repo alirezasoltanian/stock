@@ -2,7 +2,7 @@
 
 import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
-import { ChartCandlestickIcon, LoaderIcon } from "lucide-react";
+import { LoaderIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/sidebar";
 import { formatNumberFa } from "@/lib/format";
 
+import { BrandLogo } from "./brand-logo";
 import { navItems } from "./nav";
 import { UserMenu } from "./user-menu";
 
@@ -45,8 +46,8 @@ export function AppSidebar({
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<Link href="/dashboard" />}>
-              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                <ChartCandlestickIcon className="size-4" />
+              <div className="flex aspect-square size-8 shrink-0 items-center justify-center">
+                <BrandLogo className="size-8!" />
               </div>
               <div className="grid flex-1 text-start leading-tight">
                 <span className="truncate font-semibold">دستیار بورس</span>

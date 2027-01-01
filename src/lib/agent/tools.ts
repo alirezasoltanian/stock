@@ -189,7 +189,23 @@ export type BuildToolsDeps = {
   aiConfig?: AiProviderRuntimeConfig | null;
   readFile?: (key: string) => Promise<Uint8Array>;
   readAttachment?: typeof readChannelAttachment;
+  canWrite?: boolean;
 };
+
+const WRITE_TOOL_NAMES = new Set([
+  "import_portfolio_file",
+  "propose_trades",
+  "propose_cash_moves",
+  "propose_transfer",
+  "allocate_capital_source",
+  "propose_opening_positions",
+  "create_journal_entry",
+  "save_memory",
+  "suggest_memory",
+  "confirm_memory",
+  "forget_memory",
+  "propose_watch",
+]);
 
 const MAX_READABLE_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 
@@ -1871,7 +1887,7 @@ export function buildTools(
     }),
   };
 
-  return {
+  const fullTools = {
     ...baseTools,
     load_skill: tool({
       description:
@@ -1896,6 +1912,7 @@ export function buildTools(
         const allowedSet = new Set(skill.allowedTools);
         const scopedTools: Record<string, Tool> = {};
         for (const [toolName, t] of Object.entries(allAvailable)) {
+          if (deps.canWrite === false && WRITE_TOOL_NAMES.has(toolName)) continue;
           if (allowedSet.size === 0 || allowedSet.has(toolName)) scopedTools[toolName] = t;
         }
         const { text } = await generateText({
@@ -1909,6 +1926,16 @@ export function buildTools(
       },
     }),
   };
+
+  if (deps.canWrite === false) {
+    const readOnlyTools: Record<string, Tool> = {};
+    for (const [toolName, t] of Object.entries(fullTools)) {
+      if (!WRITE_TOOL_NAMES.has(toolName)) readOnlyTools[toolName] = t;
+    }
+    return readOnlyTools as typeof fullTools;
+  }
+
+  return fullTools;
 }
 
 export type AgentTools = ReturnType<typeof buildTools>;

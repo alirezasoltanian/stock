@@ -31,7 +31,8 @@ export async function sendDueJournalReminders(
         isNull(decisionJournal.reviewedAt),
         lte(decisionJournal.reviewOn, todayIso),
       ),
-    );
+    )
+    .limit(200);
   if (due.length === 0) return 0;
 
   const alreadySent = await db
@@ -58,13 +59,16 @@ export async function sendDueJournalReminders(
       .filter(Boolean)
       .join("\n");
 
+    const [claimed] = await db
+      .insert(baleReminderSent)
+      .values({ organizationId: decision.organizationId, decisionId: decision.id, remindedOn: todayIso })
+      .onConflictDoNothing()
+      .returning({ decisionId: baleReminderSent.decisionId });
+    if (!claimed) continue;
+
     for (const target of targets) {
       await bale.sendMessage({ chatId: target.baleChatId, text });
     }
-    await db
-      .insert(baleReminderSent)
-      .values({ organizationId: decision.organizationId, decisionId: decision.id, remindedOn: todayIso })
-      .onConflictDoNothing();
     count++;
   }
 
@@ -109,10 +113,12 @@ export async function checkCodalAlerts(
       .where(inArray(instrument.insCode, [...heldInsCodes]));
     const symbols = [...new Set(instruments.map((row) => normalizeFa(row.symbol)).filter(Boolean))];
 
+    if (symbols.length === 0) continue;
+
     const existingRows = await db
       .select({ tracingNo: codalAlert.tracingNo, symbol: codalAlert.symbol })
       .from(codalAlert)
-      .where(eq(codalAlert.organizationId, organizationId));
+      .where(and(eq(codalAlert.organizationId, organizationId), inArray(codalAlert.symbol, symbols)));
     const seen = new Set(existingRows.map((row) => row.tracingNo));
     const bootstrappedSymbols = new Set(existingRows.map((row) => normalizeFa(row.symbol)));
     const targets = links.filter((l) => l.organizationId === organizationId);
@@ -130,7 +136,7 @@ export async function checkCodalAlerts(
         if (seen.has(letter.tracingNo)) continue;
         seen.add(letter.tracingNo);
 
-        await db
+        const [claimed] = await db
           .insert(codalAlert)
           .values({
             organizationId,
@@ -141,7 +147,9 @@ export async function checkCodalAlerts(
             url: letter.url,
             notifiedAt: now,
           })
-          .onConflictDoNothing();
+          .onConflictDoNothing()
+          .returning({ id: codalAlert.id });
+        if (!claimed) continue;
 
         // On first run for a symbol, only notify letters published today so historical reports do not spam.
         const publishedToday = toLatinDigits(letter.publishDateTime).startsWith(todayJalali);

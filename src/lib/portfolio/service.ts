@@ -90,8 +90,9 @@ async function assertAccountsInWorkspace(ctx: WorkspaceCtx, accountIds: string[]
 }
 
 export async function createPortfolio(ctx: WorkspaceCtx, input: { name: string; accountIds: string[] }) {
-  await assertAccountsInWorkspace(ctx, input.accountIds);
   return ctx.db.transaction(async (tx) => {
+    const txCtx: WorkspaceCtx = { ...ctx, db: tx as unknown as Db };
+    await assertAccountsInWorkspace(txCtx, input.accountIds);
     const [row] = await tx.insert(portfolio).values({ organizationId: ctx.organizationId, name: input.name.trim() }).returning();
     if (input.accountIds.length > 0) {
       await tx.insert(portfolioAccount).values(input.accountIds.map((accountId) => ({ portfolioId: row.id, accountId })));
@@ -101,13 +102,15 @@ export async function createPortfolio(ctx: WorkspaceCtx, input: { name: string; 
 }
 
 export async function setPortfolioAccounts(ctx: WorkspaceCtx, portfolioId: string, accountIds: string[]) {
-  await assertAccountsInWorkspace(ctx, accountIds);
-  const [row] = await ctx.db
-    .select()
-    .from(portfolio)
-    .where(and(eq(portfolio.id, portfolioId), eq(portfolio.organizationId, ctx.organizationId)));
-  if (!row) throw new Error("Portfolio not found in this workspace");
   await ctx.db.transaction(async (tx) => {
+    const txCtx: WorkspaceCtx = { ...ctx, db: tx as unknown as Db };
+    const [row] = await tx
+      .select({ id: portfolio.id })
+      .from(portfolio)
+      .where(and(eq(portfolio.id, portfolioId), eq(portfolio.organizationId, ctx.organizationId)))
+      .for("update");
+    if (!row) throw new Error("Portfolio not found in this workspace");
+    await assertAccountsInWorkspace(txCtx, accountIds);
     await tx.delete(portfolioAccount).where(eq(portfolioAccount.portfolioId, portfolioId));
     if (accountIds.length > 0) await tx.insert(portfolioAccount).values(accountIds.map((accountId) => ({ portfolioId, accountId })));
   });
@@ -220,51 +223,61 @@ export async function recordOpeningBalance(
     allowIncremental?: boolean;
   },
 ) {
-  const events = await loadEvents(ctx, [input.accountId]);
-  const reversed = new Set(events.flatMap((entry) => (entry.event.kind === "reversal" ? [entry.event.reversesEntryId] : [])));
-  const activeEvents = events.filter((entry) => entry.event.kind !== "reversal" && !reversed.has(entry.event.id));
-  const hasOpening = activeEvents.some(
-    (entry) => entry.event.kind === "opening_cash" || entry.event.kind === "opening_position",
-  );
-  if (hasOpening && !input.allowIncremental) {
-    throw new Error("This account already has an opening balance; reverse it first to record a new one");
-  }
+  return ctx.db.transaction(async (tx) => {
+    const txCtx: WorkspaceCtx = { ...ctx, db: tx as unknown as Db };
+    const [acc] = await tx
+      .select({ id: brokerageAccount.id })
+      .from(brokerageAccount)
+      .where(and(eq(brokerageAccount.id, input.accountId), eq(brokerageAccount.organizationId, ctx.organizationId)))
+      .for("update");
+    if (!acc) throw new Error("Account not found in this workspace");
 
-  const drafts: EntryDraft[] = [];
-  const shouldRecordCash =
-    input.allowIncremental
-      ? input.cashRial !== undefined && input.cashRial !== null && input.cashRial > 0n
-      : input.cashRial !== undefined && input.cashRial !== null;
-
-  if (shouldRecordCash) {
-    drafts.push({
-      kind: "opening_cash",
-      occurredOn: input.date,
-      amountRial: input.cashRial!,
-      note: input.note ?? null,
-    });
-  }
-
-  const existingOpeningInsCodes = new Set(
-    activeEvents.flatMap((entry) => (entry.event.kind === "opening_position" ? [entry.event.insCode] : [])),
-  );
-  for (const position of input.positions) {
-    if (input.allowIncremental && existingOpeningInsCodes.has(position.insCode)) {
-      throw new Error(`موجودی اول‌دوره برای نماد ${position.insCode} قبلاً ثبت شده است؛ برای اصلاح آن ابتدا ردیف قبلی را برگردانید.`);
+    const events = await loadEvents(txCtx, [input.accountId]);
+    const reversed = new Set(events.flatMap((entry) => (entry.event.kind === "reversal" ? [entry.event.reversesEntryId] : [])));
+    const activeEvents = events.filter((entry) => entry.event.kind !== "reversal" && !reversed.has(entry.event.id));
+    const hasOpening = activeEvents.some(
+      (entry) => entry.event.kind === "opening_cash" || entry.event.kind === "opening_position",
+    );
+    if (hasOpening && !input.allowIncremental) {
+      throw new Error("This account already has an opening balance; reverse it first to record a new one");
     }
-    drafts.push({
-      kind: "opening_position" as const,
-      occurredOn: input.date,
-      insCode: position.insCode,
-      quantity: position.quantity,
-      priceRial: position.avgPriceRial,
-      amountRial: position.costRial ?? null,
-      note: input.note ?? null,
-    });
-  }
 
-  if (drafts.length === 0) return [];
-  return recordEntries(ctx, input.accountId, drafts);
+    const drafts: EntryDraft[] = [];
+    const shouldRecordCash =
+      input.allowIncremental
+        ? input.cashRial !== undefined && input.cashRial !== null && input.cashRial > 0n
+        : input.cashRial !== undefined && input.cashRial !== null;
+
+    if (shouldRecordCash) {
+      drafts.push({
+        kind: "opening_cash",
+        occurredOn: input.date,
+        amountRial: input.cashRial!,
+        note: input.note ?? null,
+      });
+    }
+
+    const existingOpeningInsCodes = new Set(
+      activeEvents.flatMap((entry) => (entry.event.kind === "opening_position" ? [entry.event.insCode] : [])),
+    );
+    for (const position of input.positions) {
+      if (input.allowIncremental && existingOpeningInsCodes.has(position.insCode)) {
+        throw new Error(`موجودی اول‌دوره برای نماد ${position.insCode} قبلاً ثبت شده است؛ برای اصلاح آن ابتدا ردیف قبلی را برگردانید.`);
+      }
+      drafts.push({
+        kind: "opening_position" as const,
+        occurredOn: input.date,
+        insCode: position.insCode,
+        quantity: position.quantity,
+        priceRial: position.avgPriceRial,
+        amountRial: position.costRial ?? null,
+        note: input.note ?? null,
+      });
+    }
+
+    if (drafts.length === 0) return [];
+    return recordEntries(txCtx, input.accountId, drafts);
+  });
 }
 
 async function feeRows(db: Db): Promise<FeeRateRow[]> {

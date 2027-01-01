@@ -84,6 +84,7 @@ export type BaleHandlerDeps = {
   extractSignal?: (input: { text?: string; media?: { bytes: Uint8Array; mediaType: string; fileName?: string } }) => Promise<ExtractedChannelSignal>;
   runAssistant?: (input: {
     ctx: WorkspaceCtx;
+    canWrite?: boolean;
     conversationId?: string;
     transcript: UIMessage[];
     inlineImages: Map<string, string>;
@@ -250,7 +251,7 @@ function createLiveMessageTracker(
 
 export async function runLiveBaleAssistant(
   deps: Pick<BaleHandlerDeps, "sources">,
-  input: { ctx: WorkspaceCtx; conversationId?: string; transcript: UIMessage[]; inlineImages: Map<string, string>; progress?: AssistantProgress },
+  input: { ctx: WorkspaceCtx; canWrite?: boolean; conversationId?: string; transcript: UIMessage[]; inlineImages: Map<string, string>; progress?: AssistantProgress },
 ): Promise<AssistantTurnOutput> {
   await input.progress?.onStatus?.("🔌 در حال آماده‌سازی حافظه و ابزارها...");
   const [memoryPrompt, skillPrompt, mcp] = await Promise.all([
@@ -270,6 +271,9 @@ export async function runLiveBaleAssistant(
       mcp.tools,
       input.inlineImages.size > 0 ? "vision" : "agent",
       input.conversationId,
+      undefined,
+      undefined,
+      input.canWrite ?? true,
     );
     const modelMessages = await convertToModelMessages(forModel(input.transcript, input.inlineImages));
     const stream = await agent.stream({ messages: modelMessages });
@@ -1226,6 +1230,7 @@ async function handleMessage(deps: BaleHandlerDeps, message: BaleMessage) {
     const run = deps.runAssistant ?? ((input) => runLiveBaleAssistant(deps, input));
     const reply = await run({
       ctx,
+      canWrite: roleCan(link.role, { portfolio: ["write"] }),
       conversationId,
       transcript,
       inlineImages,

@@ -135,5 +135,8 @@ export const aiProviderProfile = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("ai_provider_profile_org_active_idx").on(t.organizationId, t.isActive)],
+  (t) => [
+    index("ai_provider_profile_org_active_idx").on(t.organizationId, t.isActive),
+    uniqueIndex("ai_provider_profile_one_active_uidx").on(t.organizationId).where(sql`${t.isActive} = true`),
+  ],
 );

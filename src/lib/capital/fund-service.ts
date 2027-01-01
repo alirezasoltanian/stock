@@ -351,7 +351,6 @@ export async function recordFundUnitEvent(
 
 export async function reverseFundUnitEvent(ctx: WorkspaceCtx, eventId: string, note?: string) {
   return ctx.db.transaction(async (tx) => {
-    const txDb = tx as unknown as Db;
     const [target] = await tx
       .select()
       .from(fundUnitEvent)
@@ -403,7 +402,11 @@ export async function reverseFundUnitEvent(ctx: WorkspaceCtx, eventId: string, n
       .returning();
 
     if (target.ledgerEntryId) {
-      await reverseEntry({ ...ctx, db: txDb }, target.ledgerEntryId, note ?? "برگشت رویداد صندوق واحدی").catch(() => undefined);
+      await tx
+        .transaction(async (savepoint) => {
+          await reverseEntry({ ...ctx, db: savepoint as unknown as Db }, target.ledgerEntryId!, note ?? "برگشت رویداد صندوق واحدی");
+        })
+        .catch(() => undefined);
     }
 
     return inserted;

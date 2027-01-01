@@ -7,6 +7,7 @@ import { appActionName, appActionResult } from "@/lib/agent/app-actions";
 import { askUserName, askUserResult } from "@/lib/agent/ask-user";
 import { navigationCommand } from "@/lib/agent/navigation-command";
 import { resolveActiveAiConfig } from "@/lib/ai/providers";
+import { roleCan } from "@/lib/auth/permissions";
 import { workspaceCtx } from "@/lib/auth/workspace-ctx";
 import { fileKeyOf, forModel, isInlineModelType, storeAttachments } from "@/lib/chat/attachments";
 import {
@@ -123,7 +124,8 @@ function dismissPendingAskUser(messages: UIMessage[]) {
 }
 
 export async function POST(request: Request) {
-  const { ctx, user } = await workspaceCtx({ portfolio: ["read"] });
+  const { ctx, user, workspace } = await workspaceCtx({ portfolio: ["read"] });
+  const canWrite = roleCan(workspace.role, { portfolio: ["write"] });
   const member = { ...ctx, userId: user.id };
   const parsed = body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "درخواست نامعتبر است." }, { status: 400 });
@@ -286,6 +288,7 @@ export async function POST(request: Request) {
               id,
               request.signal,
               aiConfig,
+              canWrite,
             ),
             uiMessages: forModel(transcript, stored.inline),
             originalMessages: transcript as AssistantMessage[],

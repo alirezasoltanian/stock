@@ -36,6 +36,7 @@ export const proposal = pgTable(
   },
   (t) => [
     index("proposal_org_status_idx").on(t.organizationId, t.status),
+    index("proposal_pending_expires_idx").on(t.expiresAt).where(sql`${t.status} = 'pending'`),
     check("proposal_decided", sql`(${t.status} = 'pending') = (${t.decidedAt} is null)`),
   ],
 );

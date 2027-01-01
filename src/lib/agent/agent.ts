@@ -62,11 +62,12 @@ export function createAssistant(
   conversationId?: string,
   abortSignal?: AbortSignal,
   aiConfig?: AiProviderRuntimeConfig | null,
+  canWrite = true,
 ) {
   const isBale = currentPage === "/bale";
   const enableAskUser = !isBale;
   const tools = {
-    ...buildTools(ctx, sources, extraTools, { aiConfig }),
+    ...buildTools(ctx, sources, extraTools, { aiConfig, canWrite }),
     ...extraTools,
     tool_search: toolSearch(),
     [appActionName]: tool({ description: appActionDescription, inputSchema: appActionInput, outputSchema: appActionResult }),

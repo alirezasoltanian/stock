@@ -156,8 +156,10 @@ async function upsertSignalSource(ctx: WorkspaceCtx, source: ExtractedForwardSou
   }
 
   // Unify channels across Telegram direct & Bale fallback when they share the same @username
+  // Only unify placeholder handle: rows (or when incoming is a handle: placeholder) to avoid merging transferred handles.
   if (cleanUsername) {
     const lowerUsername = cleanUsername.toLowerCase();
+    const isIncomingHandle = source.externalKey.startsWith("handle:");
     const [byHandle] = await ctx.db
       .select()
       .from(signalSource)
@@ -165,6 +167,7 @@ async function upsertSignalSource(ctx: WorkspaceCtx, source: ExtractedForwardSou
         and(
           eq(signalSource.organizationId, ctx.organizationId),
           sql`lower(ltrim(coalesce(${signalSource.username}, ''), '@')) = ${lowerUsername}`,
+          ...(isIncomingHandle ? [] : [sql`${signalSource.externalKey} like 'handle:%'`]),
         ),
       )
       .limit(1);
@@ -196,6 +199,12 @@ async function upsertSignalSource(ctx: WorkspaceCtx, source: ExtractedForwardSou
       name: source.name,
       origin: source.origin,
       username: cleanUsername,
+    })
+    .onConflictDoUpdate({
+      target: [signalSource.organizationId, signalSource.externalKey],
+      set: {
+        username: sql`coalesce(${signalSource.username}, excluded.username)`,
+      },
     })
     .returning();
   return created;
@@ -372,7 +381,16 @@ export async function ingestChannelItem(
       stopLossRial: input.stopLossRial ?? null,
       publishedAt,
     })
+    .onConflictDoNothing({ target: [channelItem.organizationId, channelItem.dedupeKey] })
     .returning();
+
+  if (!created) {
+    const [existing] = await ctx.db
+      .select()
+      .from(channelItem)
+      .where(and(eq(channelItem.organizationId, ctx.organizationId), eq(channelItem.dedupeKey, input.dedupeKey)));
+    return { item: existing, duplicate: true, overlappingHoldings: [] as string[], sourceName: sourceRow.name, pickCount: 0 };
+  }
 
   let pickCount = 0;
   if (shouldPersistPicks) {
@@ -887,62 +905,71 @@ export async function applySignalToBranch(
   }
   if (!priceRial || priceRial <= 0n) throw new Error("قیمت سهم برای اعمال روی شاخه مشخص نیست.");
 
-  const existingActions = await ctx.db
-    .select()
-    .from(branchAction)
-    .where(eq(branchAction.branchId, branch.id))
-    .orderBy(asc(branchAction.occurredOn), asc(branchAction.createdAt));
+  return ctx.db.transaction(async (tx) => {
+    const [lockedBranch] = await tx
+      .select()
+      .from(portfolioBranch)
+      .where(and(eq(portfolioBranch.id, input.branchId), eq(portfolioBranch.organizationId, ctx.organizationId)))
+      .for("update");
+    if (!lockedBranch) throw new Error("شاخه پیدا نشد.");
 
-  const state = evaluateBranch({
-    baseCashRial: branch.baseCashRial,
-    basePositions: parseBasePositions(branch.basePositions),
-    actions: existingActions,
-    pricesBySymbol: new Map([[symbol, priceRial]]),
-  });
+    const existingActions = await tx
+      .select()
+      .from(branchAction)
+      .where(eq(branchAction.branchId, lockedBranch.id))
+      .orderBy(asc(branchAction.occurredOn), asc(branchAction.createdAt));
 
-  let quantity = input.quantity ?? null;
-  if (!quantity || quantity <= 0n) {
-    if (input.side === "buy") {
-      quantity = computeVirtualQuantity({
-        allocationMode: branch.allocationMode,
-        allocationValue: branch.allocationValue,
-        branchEquityRial: state.netWorthRial,
-        branchCashRial: state.cashRial,
-        priceRial,
-        stopLossRial,
-      });
-      if (quantity <= 0n) throw new Error("نقدینگی این شاخه برای خرید مجازی کافی نیست.");
-    } else {
-      const held = state.positions.find((p) => p.symbol === symbol);
-      if (!held || held.quantity <= 0n) throw new Error(`سهم ${symbol} در این شاخه وجود ندارد.`);
-      quantity = held.quantity;
+    const state = evaluateBranch({
+      baseCashRial: lockedBranch.baseCashRial,
+      basePositions: parseBasePositions(lockedBranch.basePositions),
+      actions: existingActions,
+      pricesBySymbol: new Map([[symbol, priceRial]]),
+    });
+
+    let quantity = input.quantity ?? null;
+    if (!quantity || quantity <= 0n) {
+      if (input.side === "buy") {
+        quantity = computeVirtualQuantity({
+          allocationMode: lockedBranch.allocationMode,
+          allocationValue: lockedBranch.allocationValue,
+          branchEquityRial: state.netWorthRial,
+          branchCashRial: state.cashRial,
+          priceRial,
+          stopLossRial,
+        });
+        if (quantity <= 0n) throw new Error("نقدینگی این شاخه برای خرید مجازی کافی نیست.");
+      } else {
+        const held = state.positions.find((p) => p.symbol === symbol);
+        if (!held || held.quantity <= 0n) throw new Error(`سهم ${symbol} در این شاخه وجود ندارد.`);
+        quantity = held.quantity;
+      }
     }
-  }
 
-  // Only keep insCode FK if present in local instrument table
-  let safeInsCode: string | null = insCode;
-  if (safeInsCode) {
-    const [exists] = await ctx.db.select({ insCode: instrument.insCode }).from(instrument).where(eq(instrument.insCode, safeInsCode));
-    if (!exists) safeInsCode = null;
-  }
+    // Only keep insCode FK if present in local instrument table
+    let safeInsCode: string | null = insCode;
+    if (safeInsCode) {
+      const [exists] = await tx.select({ insCode: instrument.insCode }).from(instrument).where(eq(instrument.insCode, safeInsCode));
+      if (!exists) safeInsCode = null;
+    }
 
-  const [created] = await ctx.db
-    .insert(branchAction)
-    .values({
-      organizationId: ctx.organizationId,
-      branchId: branch.id,
-      channelItemId: input.channelItemId ?? null,
-      side: input.side,
-      insCode: safeInsCode,
-      symbol,
-      occurredOn: input.occurredOn ?? tehranDate(),
-      quantity,
-      priceRial,
-      note: input.note?.trim() || null,
-    })
-    .returning();
+    const [created] = await tx
+      .insert(branchAction)
+      .values({
+        organizationId: ctx.organizationId,
+        branchId: lockedBranch.id,
+        channelItemId: input.channelItemId ?? null,
+        side: input.side,
+        insCode: safeInsCode,
+        symbol,
+        occurredOn: input.occurredOn ?? tehranDate(),
+        quantity,
+        priceRial,
+        note: input.note?.trim() || null,
+      })
+      .returning();
 
-  return created;
+    return created;
+  });
 }
 
 /** Merges (cherry-picks) a channel signal or branch action into `main` as a PENDING trade_import proposal (ADR 0002). */
@@ -1453,10 +1480,12 @@ export async function checkSignalTargetsAndStops(db: Db, sources: MarketSources,
     }
     if (!hit) continue;
 
-    await db
+    const [updated] = await db
       .update(channelItem)
       .set({ outcomeStatus: hit, outcomePriceRial: closeRial, outcomeDate: today })
-      .where(eq(channelItem.id, item.id));
+      .where(and(eq(channelItem.id, item.id), eq(channelItem.outcomeStatus, "open")))
+      .returning({ id: channelItem.id });
+    if (!updated) continue;
 
     triggered.push({
       organizationId: item.organizationId,

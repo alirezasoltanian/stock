@@ -65,15 +65,30 @@ const toQuote = (row: typeof priceDaily.$inferSelect, stale: boolean): Quote => 
   fetchedAt: row.fetchedAt,
 });
 
+async function latestStoredBatch(db: Db, insCodes: string[], beforeIso?: string) {
+  if (insCodes.length === 0) return new Map<string, typeof priceDaily.$inferSelect>();
+  const rows = await db
+    .selectDistinctOn([priceDaily.insCode])
+    .from(priceDaily)
+    .where(
+      beforeIso
+        ? and(inArray(priceDaily.insCode, insCodes), lt(priceDaily.tradeDate, beforeIso))
+        : inArray(priceDaily.insCode, insCodes),
+    )
+    .orderBy(priceDaily.insCode, desc(priceDaily.tradeDate));
+  return new Map(rows.map((row) => [row.insCode, row]));
+}
+
 /**
  * Latest price for each instrument. Calls TSETMC or Nobitex at most once a minute per instrument;
  * when it fails, returns the last stored price marked stale.
  */
 export async function refreshQuotes(db: Db, sources: MarketSources, insCodes: string[], now = new Date()) {
   const uniqueCodes = [...new Set(insCodes)];
+  const storedByCode = await latestStoredBatch(db, uniqueCodes);
   const settled = await Promise.all(
     uniqueCodes.map(async (insCode): Promise<Quote | null> => {
-      const stored = await latestStored(db, insCode);
+      const stored = storedByCode.get(insCode);
       if (stored && now.getTime() - stored.fetchedAt.getTime() < QUOTE_MAX_AGE_MS) {
         return toQuote(stored, false);
       }
@@ -294,10 +309,15 @@ export async function performanceHistory(db: Db, sources: MarketSources, codes: 
     }
   }));
   const rows = await storedHistory(db, codes, since);
-  for (const code of missing) {
-    if (rows.some(row => row.insCode === code && row.tradeDate === since && row.closeRial > 0n)) continue;
-    const prior = await latestStored(db, code, since);
-    if (prior) rows.push(prior);
+  const needPrior = missing.filter(
+    (code) => !rows.some((row) => row.insCode === code && row.tradeDate === since && row.closeRial > 0n),
+  );
+  if (needPrior.length > 0) {
+    const priors = await latestStoredBatch(db, needPrior, since);
+    for (const code of needPrior) {
+      const prior = priors.get(code);
+      if (prior) rows.push(prior);
+    }
   }
   return rows;
 }

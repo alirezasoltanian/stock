@@ -23,7 +23,7 @@ export async function syncBars(db: Db, code: string, now = new Date(), source = 
     .onConflictDoUpdate({
       target: marketBarSync.insCode,
       set: started,
-      setWhere: sql`${marketBarSync.complete} or ${marketBarSync.issue} <> ${started.issue} or ${marketBarSync.checkedAt} < ${new Date(+now - 120000).toISOString()}::timestamptz`,
+      setWhere: sql`${marketBarSync.complete} or ${marketBarSync.issue} is distinct from ${started.issue} or ${marketBarSync.checkedAt} < ${new Date(+now - 120000).toISOString()}::timestamptz`,
     })
     .returning();
   if (!job) throw new Error("Sync in progress");

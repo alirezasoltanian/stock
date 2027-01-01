@@ -12,7 +12,7 @@ import {
 import { generateConversationTitle } from "@/lib/chat/title";
 
 vi.mock("@/lib/auth/workspace-ctx", () => ({
-  workspaceCtx: async () => ({ ctx: { organizationId: "org" }, user: { id: "u" } }),
+  workspaceCtx: async () => ({ ctx: { organizationId: "org" }, user: { id: "u" }, workspace: { id: "org", role: "owner" } }),
 }));
 vi.mock("@/lib/chat/conversations", () => ({
   findConversationAccess: vi.fn<() => Promise<"owned" | "missing" | "forbidden">>(async () => "owned"),

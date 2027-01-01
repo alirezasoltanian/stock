@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -50,8 +50,11 @@ function verifyBearer(header: string | null, expected: string): boolean {
 }
 
 async function resolveTargetWorkspace(requestedOrgId?: string): Promise<WorkspaceCtx | null> {
-  const orgId = requestedOrgId ?? process.env.CHANNEL_INGEST_ORG_ID?.trim();
-  let targetOrgId = orgId;
+  const pinnedOrgId = process.env.CHANNEL_INGEST_ORG_ID?.trim() || undefined;
+  if (pinnedOrgId && requestedOrgId && requestedOrgId !== pinnedOrgId) {
+    return null;
+  }
+  let targetOrgId = pinnedOrgId ?? requestedOrgId;
   if (!targetOrgId) {
     const orgs = await db.select({ id: organization.id }).from(organization).limit(2);
     if (orgs.length !== 1) return null;
@@ -61,6 +64,7 @@ async function resolveTargetWorkspace(requestedOrgId?: string): Promise<Workspac
     .select({ userId: member.userId })
     .from(member)
     .where(eq(member.organizationId, targetOrgId))
+    .orderBy(sql`case when ${member.role} = 'owner' then 0 else 1 end`, asc(member.createdAt))
     .limit(1);
   if (!owner) return null;
   return { db, organizationId: targetOrgId, userId: owner.userId };
